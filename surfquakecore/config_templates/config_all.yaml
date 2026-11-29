@@ -221,3 +221,17 @@ Analysis:
     components:
       '1': 'N'
       '2': 'E'
+
+  # --- rq [trace]: remove the seismic Q factor (SAC RQ)
+  #   Amplitude spectrum multiplied by exp(pi * R * f / (Q * C)); phase unchanged.
+  #   q: quality factor | r: distance [km] or 'header' (from the event geodetic header)
+  #   c: group velocity [km/s]          (SAC defaults: q 1, r 0, c 1 = no change)
+  #   optional: eta, fref  -> Q(f) = q * (f/fref)**eta  (0 <= eta < 1; eta 0 = SAC)
+  #             fmax       -> gain held constant above fmax [Hz] (recommended)
+  #             max_gain   -> clip of the linear gain (e.g. 100)
+  process_23:
+    name: 'rq'
+    q: 200.0
+    r: 'header'
+    c: 3.5
+    fmax: 15.0

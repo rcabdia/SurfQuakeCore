@@ -53,6 +53,7 @@ class PlotCommandPrompt:
             "norm": self._cmd_normalize,
             "remove_spikes": self._cmd_remove_spikes,
             "wiener": self._cmd_wiener,
+            "rq": self._cmd_rq,
             "spectrogram": self._cmd_spectrogram,
             "spec": self._cmd_spectrogram,
             "spectrum": self._cmd_spectrum,
@@ -279,6 +280,78 @@ class PlotCommandPrompt:
             print_surfquake_trace_headers(traces, max_columns=3)
         except Exception as e:
             print(f"Error displaying info: {e}")
+
+    def _cmd_rq(self, args):
+        """
+        Remove the seismic Q factor (SAC RQ): the amplitude spectrum is multiplied by
+        exp(pi * R * f / (Q * C)), the phase is kept.
+
+        Usage:
+            rq [--q <Q>] [--r <km>|header] [--c <km/s>] [--eta <e>] [--fref <Hz>]
+               [--fmax <Hz>] [--max_gain <g>]
+        Example:
+            >> rq --q 200 --r header --c 3.5 --fmax 15
+        """
+        import warnings
+        from surfquakecore.data_processing.processing_methods import remove_q
+
+        params = {"q": 1.0, "r": 0.0, "c": 1.0, "eta": 0.0, "fref": 1.0,
+                  "fmax": None, "max_gain": None}
+
+        it = iter(args[1:])
+        opt = None
+        try:
+            for opt in it:
+                key = opt.lstrip("-").lower()
+                if key not in params:
+                    print(f"[ERROR] Unknown option: {opt}. Type 'help rq'.")
+                    return
+                value = next(it)
+                if key == "r" and value.lower() == "header":
+                    params["r"] = "header"
+                else:
+                    params[key] = float(value)
+        except StopIteration:
+            print(f"[ERROR] Missing value for {opt}.")
+            return
+        except ValueError:
+            print(f"[ERROR] Invalid value for {opt}.")
+            return
+
+        if params["r"] == 0.0:
+            print("[WARN] R = 0 km: the correction does nothing. Use --r <km> or --r header.")
+            return
+
+        traces = getattr(self.plot_proj, "trace_list", [])
+        if not traces:
+            print("[WARN] No traces to process.")
+            return
+
+        done = 0
+        for tr in traces:
+            try:
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter("always")
+                    remove_q(tr, inplace=True, **params)
+                for w in caught:
+                    print(f"[WARN] {tr.id}: {w.message}")
+                # keep the trace header clean (it may be written later to HDF5)
+                info = tr.stats.pop("remove_q", {})
+                print(f"[INFO] {tr.id}: R={info.get('r'):.2f} km, "
+                      f"max gain={info.get('max_gain_applied', 1.0):.3g}")
+                done += 1
+            except Exception as e:
+                print(f"[ERROR] rq failed for {tr.id}: {e} (trace left unchanged)")
+
+        print(f"[INFO] rq (Q={params['q']}, C={params['c']} km/s, eta={params['eta']}, "
+              f"fmax={params['fmax']}, max_gain={params['max_gain']}) "
+              f"applied to {done}/{len(traces)} traces.")
+        if done == 0:
+            return
+
+        self.plot_proj.clear_plot()
+        self.prompt_active = False
+        self._exit_code = "replot"
 
     def _cmd_remove_spikes(self, args):
         """
@@ -2772,6 +2845,7 @@ class PlotCommandPrompt:
                 ("flip [idx]", "Flip the polarity of traces (all, or one/several by index)"),
                 ("remove_spikes", "Remove spikes with the Hampel filter (median/MAD)"),
                 ("wiener", "Prediction-error (Wiener) filter designed on the selected window"),
+                ("rq", "Remove the seismic Q factor (SAC RQ): exp(pi R f / Q C) gain"),
                 ("reverse [idx]", "Reverse traces in time (all, or one/several by index)"),
                 ("filter", "Apply signal filtering"),
                 ("cut", "Trim traces using picks or UTC times"),
@@ -3347,6 +3421,29 @@ class PlotCommandPrompt:
                         >> wiener --start 2024-05-01T12:00:00 --end 2024-05-01T12:05:00
 
         """,
+            "rq": """
+                        rq [--q <Q>] [--r <km>|header] [--c <km/s>] [--eta <e>] [--fref <Hz>]
+                           [--fmax <Hz>] [--max_gain <g>]
+                            Remove the seismic Q factor (SAC RQ). The amplitude spectrum of each trace
+                            is multiplied by
+                                exp( pi * R * f / (Q(f) * C) ),   Q(f) = Q * (f/fref)**eta
+                            and the phase is kept (zero-phase correction, no Q dispersion).
+
+                            Parameters:
+                                --q         Quality factor (default: 1)
+                                --r         Distance in km, or 'header' to read it from the event
+                                            geodetic header of each trace (default: 0 = no change)
+                                --c         Group velocity in km/s (default: 1)
+                                --eta       Frequency exponent of Q, 0 <= eta < 1 (default: 0, as SAC)
+                                --fref      Reference frequency of Q when eta != 0 (default: 1 Hz)
+                                --fmax      Hold the gain constant above fmax (Hz). Recommended: the gain
+                                            grows exponentially and amplifies high-frequency noise
+                                --max_gain  Clip the linear gain at this value (e.g. 100)
+
+                            Examples:
+                                >> rq --q 200 --r 50 --c 3.5 --fmax 15
+                                >> rq --q 100 --r header --c 3.5 --eta 0.5 --max_gain 100
+                            """,
             "normalize": """
                 normalize [--mode trace|global]
                     Normalize the traces by their maximum absolute amplitude (ObsPy Stream.normalize).
@@ -3366,6 +3463,7 @@ class PlotCommandPrompt:
                         >> normalize
                         >> normalize --mode global
                         >> norm --mode global
+                        
         """
         }
 

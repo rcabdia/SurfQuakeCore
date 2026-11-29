@@ -72,6 +72,8 @@ def parse_configuration_file(config):
             parsed_config.append(parse_wiener_filter(step_config))
         elif name == 'remove_response':
             parsed_config.append(parse_remove_response(step_config))
+        elif name == 'rq':
+            parsed_config.append(parse_rq(step_config))
 
 
         else:
@@ -92,6 +94,30 @@ def parse_rmean(config):
     template = {
         'name': 'rmean',
         'type': 'simple'}
+    template.update(config)
+    return template
+
+def parse_rq(config):
+    """
+        Parse rq (SAC RQ, remove Q) configuration, filling defaults (SAC: Q 1, R 0, C 1).
+
+        Args:
+            config (dict): User-provided rq configuration.
+
+        Returns:
+            dict: rq configuration.
+    """
+
+    template = {
+        'name': 'rq',
+        'q': 1.0,
+        'r': 0.0,
+        'c': 1.0,
+        'eta': 0.0,
+        'fref': 1.0,
+        'fmax': None,
+        'max_gain': None}
+
     template.update(config)
     return template
 

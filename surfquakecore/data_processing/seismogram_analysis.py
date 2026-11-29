@@ -6,7 +6,7 @@ from surfquakecore.data_processing.processing_methods import spectral_derivative
     add_frequency_domain_noise, normalize, wavelet_denoise, safe_downsample, smoothing, \
     trace_envelope, trim_trace, compute_entropy_trace, compute_snr, downsample_trace, particle_motion, \
     rename_trace, whiten_new_band_freq_single, run_chop_data, reverse, flip, wiener, wiener_smoothing, deconvolve, \
-    add_seismic_noise, apply_cross_correlation, resolve_reference_index
+    add_seismic_noise, apply_cross_correlation, resolve_reference_index, remove_q
 from surfquakecore.data_processing.wavelet import robust_zscore
 from surfquakecore.spectral.ceprun import TraceCepstrogramResult, TraceCepstrumResult
 
@@ -16,7 +16,6 @@ except:
     print("Hampel no compiled. Install gcc compiler and reinstall surfquake")
 
 from obspy.signal.util import stack
-from obspy.signal.cross_correlation import correlate_template
 from surfquakecore.data_processing.seismicUtils import SeismicUtils
 from surfquakecore.spectral.cwtrun import TraceCWTResult
 from surfquakecore.spectral.specrun import TraceSpectrumResult, TraceSpectrogramResult, TraceCrossSpectralResult
@@ -323,6 +322,12 @@ class SeismogramData:
                     mu = _config.pop("mu", "off")
                     epsilon = _config.pop("epsilon", "off")
                     tr = wiener(tr, window=window, ncoeff=ncoeff, mu=mu, epsilon=epsilon)
+
+                if _config['name'] == 'rq':
+                    tr = remove_q(tr, q=_config['q'], r=_config['r'], c=_config['c'],
+                                  eta=_config['eta'], fref=_config['fref'],
+                                  fmax=_config['fmax'], max_gain=_config['max_gain'])
+                    tr.stats.pop("remove_q", None)
 
             return tr
 

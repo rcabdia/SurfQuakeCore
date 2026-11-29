@@ -45,6 +45,7 @@ from .envelope import validate_envelope
 from .kurtosis import validate_kurtosis
 from .algebra import validate_algebra
 from .chop_cont import validate_chop_cont
+from .rq import validate_rq
 
 CHECK_DISPATCH = {
     'rmean': validate_rmean,
@@ -93,7 +94,8 @@ CHECK_DISPATCH = {
     'cross_spectrum': validate_cross_spectrum,
     'cwt_cf': validate_cwt_cf,
     'cepstrogram': validate_cepstrogram,
-    'cepstrum': validate_cepstrum}
+    'cepstrum': validate_cepstrum,
+    'rq': validate_rq}
 
 def validate_step(step_type, config):
     if step_type not in CHECK_DISPATCH:

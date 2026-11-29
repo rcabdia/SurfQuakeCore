@@ -29,6 +29,144 @@ except:
     print("Whitenning no compiled. Install gcc compiler and reinstall surfquake")
 from typing import Union, Sequence
 
+def _distance_from_header(tr):
+    """Epicentral distance in km from tr.stats.geodetic['geodetic'][0], or None."""
+    geodetic = tr.stats.get("geodetic", None)
+    vals = geodetic.get("geodetic", None) if geodetic else None
+    if vals is not None and len(vals) >= 1:
+        try:
+            dist = float(vals[0])
+        except (TypeError, ValueError):
+            return None
+        if np.isfinite(dist) and dist >= 0:
+            return dist
+    sac = tr.stats.get("sac", None)
+    if sac is not None and "dist" in sac:
+        dist = float(sac["dist"])
+        if np.isfinite(dist) and dist >= 0 and dist != -12345.0:
+            return dist
+    return None
+
+
+def q_correction_gain(freqs, q=1.0, r=0.0, c=1.0, eta=0.0, fref=1.0, fmax=None, max_gain=None):
+    """
+    Amplitude gain of SAC's RQ correction:  G(f) = exp( pi * R * f / (Q(f) * C) ),
+    with Q(f) = q * (f / fref)**eta  (eta = 0 -> constant Q, exactly as SAC).
+
+    Parameters
+    ----------
+    freqs : array of frequencies (Hz, >= 0)
+    q, r, c : quality factor, distance (km), group velocity (km/s)
+    eta : frequency exponent of Q (0 <= eta < 1)
+    fref : reference frequency of q when eta != 0 (Hz)
+    fmax : above fmax the gain is held at G(fmax) instead of growing (Hz)
+    max_gain : upper clip of the gain (linear, e.g. 100)
+
+    Returns
+    -------
+    gain : ndarray, same shape as freqs (G(0) = 1)
+    """
+    if q <= 0:
+        raise ValueError("q must be > 0")
+    if c <= 0:
+        raise ValueError("c (group velocity) must be > 0")
+    if r < 0:
+        raise ValueError("r (distance) must be >= 0")
+    if not 0.0 <= eta < 1.0:
+        raise ValueError("eta must be in [0, 1)")
+    if fref <= 0:
+        raise ValueError("fref must be > 0")
+    if max_gain is not None and max_gain < 1.0:
+        raise ValueError("max_gain must be >= 1")
+
+    f = np.asarray(freqs, dtype=float)
+    if fmax is not None:
+        f = np.minimum(f, float(fmax))
+
+    # f / Q(f) = f**(1-eta) * fref**eta / q  -> written this way it is finite at f = 0
+    exponent = np.pi * r * f ** (1.0 - eta) * fref ** eta / (q * c)
+
+    limit = np.log(max_gain) if max_gain is not None else 700.0   # 700 ~ float64 overflow
+    if max_gain is None and np.any(exponent > limit):
+        warnings.warn("remove_q: correction overflows; it was clipped at exp(700). "
+                      "Use fmax or max_gain.")
+    return np.exp(np.minimum(exponent, limit))
+
+
+def remove_q(trace, q=1.0, r=0.0, c=1.0, eta=0.0, fref=1.0, fmax=None, max_gain=None,
+             taper_pct=0.05, taper_type="cosine", pad_to_pow2=True, inplace=False):
+    """
+    Remove the anelastic (Q) attenuation from a trace. Port of SAC's RQ command.
+
+        AMP_corrected(f) = AMP_uncorrected(f) * exp( pi * R * f / (Q * C) )
+
+    SAC applies this to a spectral (amplitude-phase) file. Here the trace is a time
+    series, so it is transformed with an FFT, its amplitude spectrum is multiplied by
+    the gain, the phase is kept, and the result is transformed back. As in SAC the
+    correction is zero-phase (no Q dispersion) and the DC gain is 1.
+
+    Parameters
+    ----------
+    trace : obspy.Trace
+    q : float
+        Nondimensional quality factor (SAC default 1).
+    r : float or "header"
+        Source-station distance in km (SAC default 0, i.e. no correction).
+        "header" reads it from tr.stats.geodetic['geodetic'][0] (or tr.stats.sac.dist).
+    c : float
+        Group velocity in km/s (SAC default 1).
+    eta : float
+        Optional frequency dependence Q(f) = q * (f/fref)**eta (not in SAC; eta=0 = SAC).
+    fref : float
+        Reference frequency (Hz) for q when eta != 0.
+    fmax : float, optional
+        Hold the gain constant above fmax (Hz). Recommended: the gain grows
+        exponentially, so noise above the signal band is strongly amplified.
+    max_gain : float, optional
+        Clip the gain at this linear value (like a water level).
+    taper_pct, taper_type : taper applied before the FFT (taper_pct=0 disables it).
+    pad_to_pow2 : zero-pad to the next power of 2 (also limits wrap-around).
+    inplace : modify `trace` instead of a copy.
+
+    Returns
+    -------
+    obspy.Trace with the corrected data. The maximum gain applied is in
+    tr.stats.remove_q (pop it if the header will be written to file).
+    """
+    tr = trace if inplace else trace.copy()
+
+    if isinstance(r, str):
+        if r.lower() != "header":
+            raise ValueError("r must be a number (km) or 'header'")
+        r_km = _distance_from_header(tr)
+        if r_km is None:
+            raise ValueError(f"{tr.id}: no distance in the header (tr.stats.geodetic); "
+                             f"give r explicitly")
+    else:
+        r_km = float(r)
+
+    n_orig = tr.stats.npts
+    if n_orig < 2:
+        raise ValueError(f"{tr.id}: trace too short")
+
+    data = tr.data.astype(np.float64)
+    if taper_pct and taper_pct > 0:
+        tmp = Trace(data=data.copy(), header={"delta": tr.stats.delta})
+        tmp.taper(max_percentage=taper_pct, type=taper_type)
+        data = tmp.data
+
+    n_pad = 2 ** int(np.ceil(np.log2(n_orig))) if pad_to_pow2 else n_orig
+    freqs = np.fft.rfftfreq(n_pad, d=tr.stats.delta)
+    gain = q_correction_gain(freqs, q=q, r=r_km, c=c, eta=eta, fref=fref,
+                             fmax=fmax, max_gain=max_gain)
+
+    # real, positive gain: scales |X(f)| and leaves the phase untouched (SAC: amph format)
+    spectrum = np.fft.rfft(data, n=n_pad) * gain
+    tr.data = np.fft.irfft(spectrum, n=n_pad)[:n_orig]
+
+    tr.stats.remove_q = {"q": q, "r": r_km, "c": c, "eta": eta,
+                         "max_gain_applied": float(gain.max())}
+    return tr
 
 def resolve_reference_index(stream, reference=0):
     """
