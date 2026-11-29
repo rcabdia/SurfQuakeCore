@@ -115,7 +115,7 @@ Analysis:
   # B. COMPONENTS: ROTATION AND POLARISATION
   # ===========================================================================
 
-# --- rotate: rotate the 3-component groups of each station
+  # --- rotate: rotate the 3-component groups of each station
   #   Each station (net.sta.loc + band code) is rotated on its own; components
   #   are standardised to Z/N/E (1/2 and Y/X are renamed, NOT corrected for
   #   sensor azimuth, e.g. OBS) and cut to their common window.
@@ -167,7 +167,8 @@ Analysis:
 
 
   # --- convolve: convolve every trace with the reference trace
-  #   Same options as cross_correlate (normalize is not applied).
+  #   Same options as cross_correlate (normalize is not applied);
+  #   reference_idx also accepts an index or a trace id ('ES.ELOB..HHZ').
 
 #  process_5:
 #    name: 'convolve'
@@ -179,7 +180,8 @@ Analysis:
 
   # --- deconv: water-level spectral deconvolution by the reference trace
   #   (e.g. receiver functions, source deconvolution)
-  #   reference_idx:   index of the reference trace
+  #   reference_idx:   reference trace, as its index in the stream (0)
+  #                    or as its trace id between quotes ('ES.ELOB..HHZ')
   #   water_level:     fraction of the maximum reference power used as floor
   #   normalize:       True = normalise the output
   #   trim:            True = cut all traces to the common time window first
@@ -200,7 +202,8 @@ Analysis:
   #   method:          welch | multitaper
   #   win:             window length [s] (welch)
   #   overlap_percent: window overlap [%]
-  #   reference_idx:   index of the reference trace
+  #   reference_idx:   reference trace, as its index in the stream (0)
+  #                    or as its trace id between quotes ('ES.ELOB..HHZ')
   #   output_path:     folder for the results
   #   optional: nw (multitaper time-bandwidth, 4.0), linf / lsup (band limits
   #             [Hz]), trim (True), compress (True)
