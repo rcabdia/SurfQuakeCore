@@ -3789,7 +3789,7 @@ def _cwt_aftan():
     Uses Complex Morlet CWT instead of Gaussian narrow-band filters.
     """
     import numpy as np
-    from surfquakecore.ant.cwt_aftan import plot_cwt_ftan, cwt_ftan
+    from surfquakecore.ant.cwt_aftan import plot_cwt_ftan, cwt_ftan, write_phase_autoselected
 
     arg_parse = ArgumentParser(
         prog=f"{__entry_point_name} cwt_aftan",
@@ -3817,7 +3817,7 @@ Overview:
 
   Output per pair:
     <pair>.grp.disp  — group velocity table: period, U, power [dB]
-    <pair>.phv.disp  — all phase velocity branches: period, k, c [km/s]
+    <pair>.phv_auto.disp — phase velocity automatically selected: period, k, c [km/s]
     <pair>.pdf       — Time -Frequency map + dispersion curves (if --plot)
 
 Usage Examples:
@@ -3960,8 +3960,8 @@ Documentation:
     arg_parse.add_argument("--branch", type=str, default="fold",
                            choices=["fold", "causal", "acausal"],
                            help="EGF branch to analyse (ignored for SAC)")
-    arg_parse.add_argument("--pattern", type=str, default="*.H5",
-                           help="Glob pattern for batch folder mode (default: *.H5)")
+    arg_parse.add_argument("--pattern", type=str, default="*.h5",
+                           help="Glob pattern for batch folder mode (default: *.h5)")
     arg_parse.add_argument("--min_db", type=float, default=-25.0, help="dB floor for display and ridge detection")
     arg_parse.add_argument("--min_dist_kms", type=float, default=0.5,
                            help="Min separation between ridge candidates [km/s]")
@@ -4145,6 +4145,13 @@ Documentation:
                 fh.write(header_phv)
                 fh.write("\n".join(rows_phv) + "\n")
 
+            # ---- write automatically selected phase velocity (only the chosen branch) ----
+            out_auto = os.path.join(output_path, basename + ".phv_auto.disp")
+            n_auto = write_phase_autoselected(result, out_auto, basename=basename)
+            if n_auto == 0:
+                print(f"[WARN] {basename}: no phase velocity selected automatically "
+                      f"(header only in {out_auto})")
+            
             print(f"[OK]  {basename}  Δ={delta:.1f} km  "
                   f"nper={int(np.isfinite(gv[0]).sum())}  "
                   f"→ {out_grp}")

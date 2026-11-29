@@ -10,6 +10,8 @@ FrequencyTimeFrame GUI, translated to a batch command-line tool:
   4.  Group-velocity ridge extraction
   5.  Phase-velocity estimation     (faithful port of FrequencyTimeFrame.phase_velocity)
   6.  Three-panel plot + .disp output
+      (<pair>.grp.disp, <pair>.phv.disp all branches, <pair>.phv_auto.disp
+       automatically selected phase velocity: see write_phase_autoselected)
 
 Mathematical background
 -----------------------
@@ -1642,7 +1644,8 @@ def cwt_ftan(filepath: str,
             )
 
             best_phase_vel[bad] = np.nan
-            phase_vel_array[0, :] = best_phase_vel
+            # store the cleaned curve in the row of the SELECTED branch (not row 0 = k_min)
+            phase_vel_array[np.asarray(k_values) == best_k, :] = best_phase_vel
 
             print(f"            AFTAN phase vel. with reference: "
                   f"valid={np.isfinite(best_phase_vel).sum()}/{len(per_axis)}  "
@@ -1687,7 +1690,8 @@ def cwt_ftan(filepath: str,
             )
 
             best_phase_vel[bad] = np.nan
-            phase_vel_array[0, :] = best_phase_vel
+            # store the cleaned curve in the row of the SELECTED branch (not row 0 = k_min)
+            phase_vel_array[np.asarray(k_values) == best_k, :] = best_phase_vel
 
             print(f"            Morlet phase vel. with reference: "
                   f"valid={np.isfinite(best_phase_vel).sum()}/{len(per_axis)}  "
@@ -1736,7 +1740,65 @@ def cwt_ftan(filepath: str,
     )
 
 # ===========================================================================
-# 9.  Plot  — four panels
+# 9.  Output: automatically selected phase velocity
+# ===========================================================================
+
+def write_phase_autoselected(result: dict, out_path: str,
+                             basename: Optional[str] = None) -> int:
+    """
+    Write the phase velocity automatically selected by surfquake to a text file.
+
+    The <pair>.phv.disp file keeps every 2π branch; this file contains only the
+    selected branch (best_k), after the physical cleaning (c/U limits, jumps),
+    so it is the curve to use directly (e.g. for tomography).
+
+    Format (one row per period with a valid value):
+        # header lines
+        Period_s   k   PhaseVel_kms
+
+    Parameters
+    ----------
+    result   : dict returned by cwt_ftan()
+    out_path : output file, e.g. <pair>.phv_auto.disp
+    basename : name written in the header (default: file name of out_path)
+
+    Returns
+    -------
+    n_points : number of periods written (0 = no valid selection; only the header
+               is written, so the absence of a curve is explicit)
+    """
+    per    = np.asarray(result['per_axis'])
+    best   = result.get('best_phase_vel')
+    best_k = result.get('best_k')
+    delta  = result.get('delta', float('nan'))
+    branch = result.get('branch', '')
+    wt     = result.get('wavelet_type', '')
+    if basename is None:
+        basename = os.path.splitext(os.path.basename(out_path))[0]
+
+    rows = []
+    if best is not None and best_k is not None:
+        best = np.asarray(best, dtype=float)
+        for j in range(min(len(per), len(best))):
+            if np.isfinite(best[j]):
+                rows.append(f"  {per[j]:>10.4f} {int(best_k):>5} {best[j]:>14.4f}")
+
+    header = (
+        f"# CWT-AFTAN phase velocity auto-selected  file={basename}  "
+        f"delta={delta:.3f} km  branch={branch}  wavelet={wt}  "
+        f"k={best_k if rows else 'none'}  npts={len(rows)}\n"
+        f"# {'Period_s':>10} {'k':>5} {'PhaseVel_kms':>14}\n"
+    )
+    with open(out_path, "w") as fh:
+        fh.write(header)
+        if rows:
+            fh.write("\n".join(rows) + "\n")
+
+    return len(rows)
+
+
+# ===========================================================================
+# 10.  Plot  — four panels
 # ===========================================================================
 
 def plot_cwt_ftan(result: dict,
