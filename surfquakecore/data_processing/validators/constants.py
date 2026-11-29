@@ -17,7 +17,7 @@ RMEAN_METHODS = ['simple', 'linear', 'constant', 'demean', 'polynomial', 'spline
 
 ROTATE_METHODS = ['GAC', "FREE"]
 
-ROTATE_TYPES = ['NE->RT', 'RT->NE', 'ZNE->LQT', 'LQT->ZNE']
+ROTATE_TYPES = ['->ZNE', 'NE->RT', 'RT->NE', 'ZNE->LQT', 'LQT->ZNE']
 
 TAPER_METHODS = ['cosine', 'barthann', 'bartlett', 'blackman', 'blackmanharris', 'bohman', 'boxcar', 'chebwin',
                  'flattop', 'gaussian', 'general_gaussian', 'hamming', 'hann', 'kaiser', 'nuttall', 'parzen', 'slepian',

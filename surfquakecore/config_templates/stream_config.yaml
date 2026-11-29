@@ -116,17 +116,26 @@ Analysis:
   # ===========================================================================
 
   # --- rotate: rotate the 3-component groups of each station
-  #   Each station (net.sta.loc + band code) is rotated on its own; components
-  #   are standardised to Z/N/E (1/2 and Y/X are renamed, NOT corrected for
-  #   sensor azimuth, e.g. OBS) and cut to their common window.
-  #   type:        NE->RT | RT->NE | ZNE->LQT | LQT->ZNE
-  #   method:      GAC  = back-azimuth (and inclination) of each station from its
-  #                       trace header (needs located events; stations without
-  #                       valid angles are left unrotated with a warning)
-  #                FREE = the same angles below for every station
-  #   angle:       back-azimuth [deg] (FREE)
-  #   inclination: [deg] (FREE; required for ZNE->LQT / LQT->ZNE,
-  #                optional for NE->RT / RT->NE, default 0.0)
+  #   Each station (net.sta.loc + band code) is rotated on its own and cut to
+  #   the common window of its components.
+  #   Orientation: with metadata (-i), for ->ZNE, NE->RT and ZNE->LQT every
+  #   sensor is first rotated to true Z/N/E using the azimuth and dip of each
+  #   channel in the inventory. This is
+  #   the right way for OBS (1/2, Y/X) and misoriented sensors. Without metadata,
+  #   or for stations missing in it, 1/2 and Y/X are only renamed to N/E
+  #   (NOT corrected for the sensor azimuth), with a warning.
+  #   type:          ->ZNE | NE->RT | RT->NE | ZNE->LQT | LQT->ZNE
+  #                  ->ZNE only orients the sensors to Z/N/E (needs -i; no
+  #                  method or angles)
+  #   method:        GAC  = back-azimuth (and inclination) of each station from its
+  #                         trace header (needs located events; stations without
+  #                         valid angles are left unrotated with a warning)
+  #                  FREE = the same angles below for every station
+  #   angle:         back-azimuth [deg] (FREE)
+  #   inclination:   [deg] (FREE; required for ZNE->LQT / LQT->ZNE,
+  #                  optional for NE->RT / RT->NE, default 0.0)
+  #   use_inventory: optional, False = do not orient with the metadata, only
+  #                  rename 1/2, Y/X to N/E (default True)
 
 
 #  process_5:
@@ -135,6 +144,13 @@ Analysis:
 #    method: 'FREE'
 #    angle: 30.0
 #    inclination: 0.0
+
+
+  # e.g. orient an OBS network to true Z/N/E only (run with -i metadata)
+
+#  process_5:
+#    name: 'rotate'
+#    type: '->ZNE'
 
 
   # --- particle_motion: particle-motion / polarisation analysis per station

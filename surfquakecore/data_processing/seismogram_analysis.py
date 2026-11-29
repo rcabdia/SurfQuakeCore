@@ -710,11 +710,40 @@ class StreamProcessing:
                                        trim=step_config.get("trim", False),
                                        conv=conv)
 
+    # Rotations that start from Z/N/E: with an inventory, the sensors are first oriented to
+    # true Z/N/E using the azimuth/dip of each channel (OBS 1/2, misoriented sensors)
+    ROTATIONS_FROM_ZNE = ("->ZNE", "NE->RT", "ZNE->LQT")
+
     def apply_rotation(self, step_config):
+        """
+        Rotate the components of each station.
 
-        # Now Automatically will trim the traces per station to the max starttime and min endtime.
-        # This improves the robustness of the rotation process
+        step_config keys:
+            - "type": '->ZNE', 'NE->RT', 'RT->NE', 'ZNE->LQT', 'LQT->ZNE'
+            - "method": 'GAC' (angles from the header) or 'FREE' (not needed for '->ZNE')
+            - "angle", "inclination": back-azimuth / inclination in degrees (FREE)
+            - "use_inventory": orient the sensors with the inventory azimuth/dip before
+              rotating (default True; only used when an inventory is given)
+        """
+        rot_type = step_config["type"]
+        use_inventory = step_config.get("use_inventory", True)
 
+        # 1. Orientation from the metadata: 1/2, Y/X... -> true Z/N/E
+        if rot_type in self.ROTATIONS_FROM_ZNE and use_inventory and self.inventory is not None:
+            self.stream, n_rot, n_skip = SeismicUtils.rotate_to_zne_with_inventory(
+                self.stream, self.inventory)
+            print(f"[INFO] Orientation from inventory: {n_rot} station groups rotated to ZNE, "
+                  f"{n_skip} not rotated")
+        elif rot_type == "->ZNE":
+            print("[ERROR] Rotation '->ZNE' needs the metadata (inventory) with the azimuth "
+                  "and dip of each channel. Stream unchanged.")
+            return self.stream
+
+        if rot_type == "->ZNE":
+            return self.stream
+
+        # 2. Standardise the codes (1/2, Y/X not oriented above are renamed to N/E) and
+        #    trim each station to its common time window
         self.stream = SeismicUtils.standardize_to_NE_components(self.stream, auto_trim=True)
 
         if "GAC" in step_config["method"]:
@@ -724,10 +753,10 @@ class StreamProcessing:
             back_azimuth = step_config["angle"]
             inclination = step_config.get("inclination", 0.0)
 
-        # Rotate station by station (ObsPy renames the rotated channels itself)
+        # 3. Rotate station by station (ObsPy renames the rotated channels itself)
         self.stream, n_rot, n_skip = SeismicUtils.rotate_per_station(
-            self.stream, step_config["type"], back_azimuth=back_azimuth, inclination=inclination)
-        print(f"[INFO] Rotation '{step_config['type']}': {n_rot} station groups rotated, {n_skip} not rotated")
+            self.stream, rot_type, back_azimuth=back_azimuth, inclination=inclination)
+        print(f"[INFO] Rotation '{rot_type}': {n_rot} station groups rotated, {n_skip} not rotated")
 
         return self.stream
 

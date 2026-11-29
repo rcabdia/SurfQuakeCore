@@ -71,6 +71,126 @@ class SeismicUtils:
 
         return new_stream
 
+    # Component codes that can be oriented with the inventory (seismometer axes, not R/T/L/Q,
+    # not hydrophones, which have their own band+instrument code and are grouped apart)
+    _ORIENTABLE = set("ZNE123XYUVW")
+
+    @staticmethod
+    def rotate_to_zne_with_inventory(stream, inventory, verbose=True):
+        """
+        Rotate every 3-component sensor of the stream to true Z/N/E, using the azimuth and
+        dip of each channel stored in the inventory (SEED convention).
+
+        This is the correct way to handle OBS (Z/1/2, Z/Y/X) and any misoriented sensor:
+        the horizontals are rotated by their real azimuth instead of just being renamed.
+        Groups are (network, station, location, band+instrument code), so a hydrophone
+        (e.g. BDH) is never mixed with the seismometer (BHZ/BH1/BH2). Each group is cut
+        to its common time window before rotating.
+
+        Groups that cannot be rotated (not exactly 3 components, no orientation in the
+        inventory, different sampling rates, no common window...) are returned unchanged,
+        with a warning. Groups already corrected (stats.orientation_corrected) are skipped.
+
+        Parameters
+        ----------
+        stream : obspy.Stream
+        inventory : obspy.Inventory
+        verbose : bool
+
+        Returns
+        -------
+        rotated : obspy.Stream
+            All traces; the corrected ones are named <band>Z/N/E and carry
+            stats.orientation_corrected = True.
+        n_rotated, n_skipped : int
+            Number of station groups rotated / not rotated.
+        """
+        from obspy.signal.rotate import rotate2zne
+
+        groups = defaultdict(list)
+        for tr in stream:
+            s = tr.stats
+            groups[(s.network, s.station, s.location, s.channel[:2])].append(tr)
+
+        rotated = Stream()
+        n_rotated = n_skipped = 0
+
+        for (net, sta, loc, band), traces in groups.items():
+            group_id = f"{net}.{sta}.{loc}.{band}?"
+            comps = [tr.stats.channel[-1].upper() for tr in traces]
+
+            # Nothing to do: lone channel, already rotated (R/T, L/Q/T) or already corrected
+            if (len(traces) < 2 or not set(comps) <= SeismicUtils._ORIENTABLE
+                    or all(tr.stats.get("orientation_corrected", False) for tr in traces)):
+                rotated += Stream(traces)
+                continue
+
+            def _skip(reason):
+                if verbose:
+                    print(f"[WARN] {group_id}: {reason}; orientation not corrected "
+                          f"(1/2, Y/X will only be renamed to N/E).")
+                return Stream(traces)
+
+            if len(traces) != 3 or len(set(comps)) != 3:
+                rotated += _skip(f"needs 3 different components, found {comps}")
+                n_skipped += 1
+                continue
+
+            sr = traces[0].stats.sampling_rate
+            if any(not np.isclose(tr.stats.sampling_rate, sr) for tr in traces):
+                rotated += _skip("different sampling rates")
+                n_skipped += 1
+                continue
+
+            # Azimuth and dip of each channel at the start of the data
+            orient = []
+            try:
+                for tr in traces:
+                    o = inventory.get_orientation(tr.id, tr.stats.starttime)
+                    if o.get("azimuth") is None or o.get("dip") is None:
+                        raise ValueError(f"{tr.id} has no azimuth/dip")
+                    orient.append((float(o["azimuth"]), float(o["dip"])))
+            except Exception as e:
+                rotated += _skip(f"no orientation in the inventory ({e})")
+                n_skipped += 1
+                continue
+
+            # Common time window, same number of samples
+            t_start = max(tr.stats.starttime for tr in traces)
+            t_end = min(tr.stats.endtime for tr in traces)
+            if t_end <= t_start:
+                rotated += _skip("no common time window")
+                n_skipped += 1
+                continue
+            cut = [tr.copy().trim(starttime=t_start, endtime=t_end) for tr in traces]
+            npts = min(tr.stats.npts for tr in cut)
+
+            try:
+                z, n, e = rotate2zne(
+                    cut[0].data[:npts].astype(np.float64), orient[0][0], orient[0][1],
+                    cut[1].data[:npts].astype(np.float64), orient[1][0], orient[1][1],
+                    cut[2].data[:npts].astype(np.float64), orient[2][0], orient[2][1])
+            except Exception as ex:
+                rotated += _skip(f"rotation failed ({ex})")
+                n_skipped += 1
+                continue
+
+            # Headers (picks, geodetic...): Z from the most vertical channel, N/E from the others
+            order = sorted(range(3), key=lambda i: -abs(orient[i][1]))
+            for i, (comp, data) in zip(order, (("Z", z), ("N", n), ("E", e))):
+                out = cut[i]
+                out.data = data
+                out.stats.channel = band + comp
+                out.stats.orientation_corrected = True
+                rotated.append(out)
+
+            n_rotated += 1
+            if verbose:
+                txt = ", ".join(f"{c}: az={a:.1f}° dip={d:.1f}°" for c, (a, d) in zip(comps, orient))
+                print(f"[INFO] {group_id}: ->ZNE with inventory orientation ({txt})")
+
+        return rotated, n_rotated, n_skipped
+
     # Rotations accepted by rotate_per_station, with the components each needs
     _ROTATION_INPUTS = {
         "NE->RT": ("N", "E"),

@@ -1045,14 +1045,19 @@ class PlotCommandPrompt:
             rotate NE->RT <back_azimuth>         # uses a single global back_azimuth
             rotate ZNE->LQT                      # uses baz and inclination from trace header
             rotate ->LQT <back_azimuth> [inclination]   # same as ZNE->LQT
-            rotate ->ZNE
+            rotate ->ZNE                         # orient 1/2, Y/X... to true Z/N/E (needs inventory)
             rotate ZNE->LQT <back_azimuth> [inclination]
+
+        If an inventory is loaded (-i), the sensors are first oriented to true Z/N/E with
+        the azimuth and dip of each channel (OBS, misoriented sensors). Add --no_inventory
+        to skip it and only rename 1/2, Y/X to N/E.
 
         Examples:
             >> rotate NE->RT
             >> rotate NE->RT 45.0
             >> rotate ->LQT 45.0 10.0
             >> rotate ->ZNE
+            >> rotate NE->RT --no_inventory
         """
         from obspy import Stream
         from collections import defaultdict
@@ -1060,8 +1065,13 @@ class PlotCommandPrompt:
 
         VALID_METHODS = ["NE->RT", "->LQT", "->ZNE", "ZNE->LQT"]
 
+        # --no_inventory: do not orient the sensors with the metadata
+        use_inventory = "--no_inventory" not in args
+        args = [a for a in args if a != "--no_inventory"]
+        inventory = getattr(self.plot_proj, "inventory", None) if use_inventory else None
+
         if len(args) < 2:
-            print("Usage: rotate <method> [back_azimuth] [inclination]")
+            print("Usage: rotate <method> [back_azimuth] [inclination] [--no_inventory]")
             print(f"Available methods: {', '.join(VALID_METHODS)}")
             return
 
@@ -1127,26 +1137,37 @@ class PlotCommandPrompt:
             print(f"[ERROR] Could not trim traces to common window: {e}")
             return
 
-        # Standardize components to ZNE before rotating
+        # Orientation from the metadata: 1/2, Y/X... -> true Z/N/E (azimuth/dip of each channel)
+        if inventory is not None:
+            try:
+                trimmed_stream, n_zne, n_zne_skip = SeismicUtils.rotate_to_zne_with_inventory(
+                    trimmed_stream, inventory)
+                print(f"[INFO] Orientation from inventory: {n_zne} station groups rotated to ZNE, "
+                      f"{n_zne_skip} not rotated.")
+            except Exception as e:
+                print(f"[ERROR] Orientation with the inventory failed: {e}")
+                return
+        elif method == "->ZNE":
+            if use_inventory:
+                print("[ERROR] 'rotate ->ZNE' needs an inventory with the azimuth and dip of "
+                      "each channel (load it with -i).")
+            else:
+                print("[ERROR] 'rotate ->ZNE' cannot be used with --no_inventory.")
+            return
+
+        # ->ZNE: the orientation above is the whole job
+        if method == "->ZNE":
+            self.plot_proj.trace_list = list(trimmed_stream)
+            self.plot_proj.clear_plot()
+            self.prompt_active = False
+            self._exit_code = "replot"
+            return
+
+        # Standardize components to ZNE before rotating (1/2, Y/X not oriented above are renamed)
         try:
             stream = SeismicUtils.standardize_to_NE_components(trimmed_stream, verbose=True)
         except Exception as e:
             print(f"[ERROR] Could not standardize components: {e}")
-            return
-
-        # ->ZNE: single call, no back_azimuth needed
-        if method == "->ZNE":
-            try:
-                stream.rotate(method=method)
-                self._rename_rotated_channels(stream, method)
-                print(f"[INFO] Rotation '->ZNE' applied to {len(stream)} traces.")
-            except Exception as e:
-                print(f"[ERROR] Rotation failed: {e}")
-                return
-            self.plot_proj.trace_list = list(stream)
-            self.plot_proj.clear_plot()
-            self.prompt_active = False
-            self._exit_code = "replot"
             return
 
         # '->LQT' is not an ObsPy method: it is kept as a shortcut of 'ZNE->LQT'
@@ -3192,14 +3213,20 @@ class PlotCommandPrompt:
             rotate NE->RT                        # uses back_azimuth from trace header (geodetic), to rotate to the GAC
             rotate NE->RT <back_azimuth>         # uses a single global back_azimuth
             rotate ->LQT <back_azimuth> [inclination]
-            rotate ->ZNE
+            rotate ->ZNE                         # orient 1/2, Y/X... to true Z/N/E (needs inventory)
             rotate ZNE->LQT <back_azimuth> [inclination]
+
+        With an inventory loaded (-i), the sensors are first oriented to true Z/N/E using
+        the azimuth and dip of each channel: the right way for OBS (Z/1/2) and misoriented
+        sensors. Without it, 1/2 and Y/X are only renamed to N/E.
+            --no_inventory   skip the orientation, only rename (old behaviour)
 
         Examples:
             >> rotate NE->RT
             >> rotate NE->RT 45.0
             >> rotate ->LQT 45.0 10.0
             >> rotate ->ZNE
+            >> rotate NE->RT --no_inventory
 
 
         """,

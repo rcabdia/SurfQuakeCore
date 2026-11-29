@@ -366,7 +366,8 @@ class AnalysisEvents:
 
                     # --- Plot if requested ---
                     if full_stream is not None and plot and len(full_stream) > 0:
-                        plotter = PlotProj(full_stream, plot_config=self.plot_config, interactive=interactive)
+                        plotter = PlotProj(full_stream, plot_config=self.plot_config, interactive=interactive,
+                                           inventory=self.inventory)
                         full_stream = plotter.plot()
 
                         for tr in full_stream:
