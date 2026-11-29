@@ -17,6 +17,9 @@ from scipy.signal import hilbert
 
 class noisestack:
 
+    # Extension of the stacked EGFs (H5). cwt_aftan searches '*.h5' by default.
+    STACK_EXT = ".h5"
+
     def __init__(self, input_files_path, output_files_path, stations, channels, stack, power, autocorr, min_distance,
                  dailyStacks, overlap, cpu_count=None):
         """
@@ -69,10 +72,13 @@ class noisestack:
                     self.pickle_files.append(pickle_file)
 
         # Ficheros ya procesados — se comprueban en stack de output
-        self.stack_files_path_done = []
-        for pickle_file in os.listdir(self.stack_files_path):
-            for jj in range(len(self.channel)):
-                self.stack_files_path_done.append(pickle_file)
+        # Names are stored without the .h5 extension, so stacks written by older
+        # versions (no extension) are also recognised as done.
+        self.stack_files_path_done = set()
+        for stack_file in os.listdir(self.stack_files_path):
+            if stack_file.endswith(self.STACK_EXT):
+                stack_file = stack_file[:-len(self.STACK_EXT)]
+            self.stack_files_path_done.add(stack_file)
 
     # Para cada pareja de ficheros, se cargan los ficheros y se multiplican las matrices de datos que contienen, sólo en los días comunes
     # Indices i,j: se refieren a ficheros de datos file_i, file_j que contiene las matrices que se multiplicarán.
@@ -347,11 +353,11 @@ class noisestack:
 
                                     # stats['info'] = {'geodetic': [dist, bazim, azim],'cross_channels':file_i[-1]+file_j[-1]}
                                     st = Stream([Trace(data=c_stack, header=stats)])
-                                    # Nombre del fichero = XT.STA1_STA2.ZE
+                                    # Nombre del fichero = XT.STA1_STA2.ZE.h5 (daily: XT.STA1_STA2.ZE_daily, pickle)
                                     filename = file_i[:2] + "." + file_i[2:x_station] + "_" + file_j[
                                                                                               2:y_station] + "." + \
                                                file_i[-1] + file_j[-1]
-                                    path_name = os.path.join(self.stack_files_path, filename)
+                                    path_name = os.path.join(self.stack_files_path, filename + self.STACK_EXT)
                                     print(path_name)
                                     st.write(path_name, format='H5')
                                     #
@@ -626,11 +632,11 @@ class noisestack:
 
                                 # stats['info'] = {'geodetic': [dist, bazim, azim],'cross_channels':file_i[-1]+file_j[-1]}
                                 st = Stream([Trace(data=c_stack, header=stats)])
-                                # Nombre del fichero = XT.STA1_STA2.BHZE
+                                # Nombre del fichero = XT.STA1_STA2.ZE.h5 (daily: XT.STA1_STA2.ZE_daily, pickle)
                                 filename = file_i[:2] + "." + file_i[2:x_station] + "_" + file_j[2:y_station] + "." + \
                                            file_i[-1] + file_j[
                                                -1]
-                                path_name = os.path.join(self.stack_files_path, filename)
+                                path_name = os.path.join(self.stack_files_path, filename + self.STACK_EXT)
                                 print(path_name)
                                 st.write(path_name, format='H5')
 
@@ -1099,7 +1105,7 @@ class noisestack:
             # stats['info'] = {'geodetic': [dist, bazim, azim],'cross_channels':file_i[-1]+file_j[-1]}
             st = Stream([Trace(data=def_rotated["rotated_matrix"][:, j, 0], header=stats)])
             # Nombre del fichero = XT.STA1_STA2.BHZE
-            filename = def_rotated["net"] + "." + def_rotated["station_pair"] + "." + chn
+            filename = def_rotated["net"] + "." + def_rotated["station_pair"] + "." + chn + self.STACK_EXT
             path_name = os.path.join(self.stack_rotated_files_path, filename)
             print(path_name)
             st.write(path_name, format='H5')

@@ -54,7 +54,7 @@ def sac_to_h5(sac_path: str,
         raise ImportError(f"Need obspy: pip install obspy  ({e})")
 
     # --- resolve output path ---
-    basename = os.path.splitext(os.path.basename(sac_path))[0] + ".H5"
+    basename = os.path.splitext(os.path.basename(sac_path))[0] + ".h5"
     if output_dir is not None:
         os.makedirs(output_dir, exist_ok=True)
         h5_path = os.path.join(output_dir, basename)

@@ -3822,39 +3822,29 @@ Overview:
 
 Usage Examples:
   # Process all H5 EGFs in a folder, fold branch, group velocity only:
-  surfquake cwt_aftan -i ./stack/ -o ./cwt_out/ --pattern *.H5  --plot (H5 extension is the default search of files)
+  surfquake cwt_aftan -i ./stack/ -o ./cwt_out/ --pattern *.h5  --plot (H5 extension is the default search of files)
 
   # With reference model (guides ridge picking + enables phase velocity):
-  surfquake cwt_aftan -i ./stack/ -o ./cwt_out/ --tmin 5 --tmax 80 \\
-                      --vmin 2.0 --vmax 5.0 --ref ak135_earth --plot
+  surfquake cwt_aftan -i ./stack/ -o ./cwt_out/ --tmin 5 --tmax 80 --vmin 2.0 --vmax 5.0 --ref ak135_earth --plot
 
   # With phase-match filter + reference (best mode isolation):
-  surfquake cwt_aftan -i ./stack/ -o ./cwt_out/ --tmin 5 --tmax 80 \\
-                      --vmin 2.0 --vmax 5.0 --ref ak135_earth \\
-                      --use_pmf --filter_param 15.0 --plot
+  surfquake cwt_aftan -i ./stack/ -o ./cwt_out/ --tmin 5 --tmax 80 --vmin 2.0 --vmax 5.0 --ref ak135_earth --use_pmf --filter_param 15.0 --plot
 
   # Causal branch only, tight period band:
-  surfquake cwt_aftan -i ./stack/ -o ./cwt_out/ --tmin 10 --tmax 40 \\
-                      --branch causal --plot
+  surfquake cwt_aftan -i ./stack/ -o ./cwt_out/ --tmin 10 --tmax 40 --branch causal --plot
 
   # Single SAC file (causal seismogram):
   surfquake cwt_aftan -i ./event.SAC -o ./cwt_out/ --plot
 
   # Ocean path — use ocean reference model:
-  surfquake cwt_aftan -i ./stack/ -o ./cwt_out/ \\
-                      --ref ak135_ocean_deep --wave rayleigh --plot
+  surfquake cwt_aftan -i ./stack/ -o ./cwt_out/ --ref ak135_ocean_deep --wave rayleigh --plot
 
   # AFTAN original filter bank (preserves all FORTRAN tricks):
-  surfquake cwt_aftan -i ./stack/ -o ./cwt_out/ --wavelet aftan \\
-                      --ffact 1.0 --ref ak135_earth --plot
+  surfquake cwt_aftan -i ./stack/ -o ./cwt_out/ --wavelet aftan --ffact 1.0 --ref ak135_earth --plot
 
   # Side-by-side comparison: run twice, change only --wavelet and specific parameters
-  surfquake cwt_aftan -i ./data/ -o ./output/ --tmin 6 --tmax 28 \
-                     --vmin 2.0 --vmax 5.0 --plot --ref_tolerance_kms 1.0 --min_db -10.0 
-                     --wavelet morlet --num_ridges 1
-  surfquake cwt_aftan -i ./data/ -o ./output/ --tmin 6 --tmax 28 \
-                     --vmin 2.0 --vmax 5.0 --plot --ref_tolerance_kms 1.0 
-                     --min_db -10.0 --wavelet aftan --ffact 0.20
+  surfquake cwt_aftan -i ./data/ -o ./output/ --tmin 6 --tmax 28 --vmin 2.0 --vmax 5.0 --plot --ref_tolerance_kms 1.0 --min_db -10.0 --wavelet morlet --num_ridges 1
+  surfquake cwt_aftan -i ./data/ -o ./output/ --tmin 6 --tmax 28 --vmin 2.0 --vmax 5.0 --plot --ref_tolerance_kms 1.0 --min_db -10.0 --wavelet aftan --ffact 0.20
 
 Key Arguments:
   -i  --input            [REQUIRED] Input folder (H5 batch) or single file
@@ -3868,7 +3858,7 @@ Key Arguments:
   --ffact                [OPTIONAL] AFTAN filter width factor         (default: 0.2)
   --wavelet              [OPTIONAL] Filter bank                       (default: Complex Morlet CWT)
   --branch               [OPTIONAL] EGF branch: fold|causal|acausal   (default: fold)
-  --pattern              [OPTIONAL] Glob pattern for batch mode       (default: *.H5)
+  --pattern              [OPTIONAL] Glob pattern for batch mode       (default: *.h5)
   --min_db               [OPTIONAL] dB floor for display/ridge        (default: -25.0)
   --min_dist_kms         [OPTIONAL] Min ridge separation [km/s]       (default: 0.5)
   --ref_tolerance_kms    [OPTIONAL] Max dist from ref for acceptance  (default: 0.5)
@@ -4151,7 +4141,7 @@ Documentation:
             if n_auto == 0:
                 print(f"[WARN] {basename}: no phase velocity selected automatically "
                       f"(header only in {out_auto})")
-            
+
             print(f"[OK]  {basename}  Δ={delta:.1f} km  "
                   f"nper={int(np.isfinite(gv[0]).sum())}  "
                   f"→ {out_grp}")
