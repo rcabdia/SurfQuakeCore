@@ -394,7 +394,9 @@ def parse_time_normalization(config):
 
 def parse_wiener_filter(config):
     """
-        Parse wiener_filter configuration, filling default for missing fields.
+        Parse wiener_filter (SAC WIENER prediction-error filter) configuration,
+        filling defaults for the optional fields. window_start / window_end are
+        required (checked by the validator).
 
         Args:
             config (dict): User-provided wiener_filter configuration.
@@ -405,8 +407,10 @@ def parse_wiener_filter(config):
 
     template = {
         'name': 'wiener_filter',
-        'time_window': 1.0,
-        'noise_power': 0}
+        'ncoeff': 30,
+        'mu': 'off',
+        'epsilon': 'off',
+        'update': 'sac'}
 
     template.update(config)
     return template

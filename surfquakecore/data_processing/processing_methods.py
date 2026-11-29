@@ -1835,6 +1835,40 @@ def _adaptive_filter(x, a, mu, lms):
 def wiener(trace, window=(0.0, 10.0), ncoeff=30, mu="off", epsilon="off",
            update="sac", inplace=False):
 
+    """
+    Design and apply a SAC-style adaptive Wiener (prediction-error) filter.
+
+    Parameters
+    ----------
+    trace   : obspy.Trace
+    window  : (t0, t1) design window. Floats = seconds from trace start
+              (SAC "B t0 t1"); UTCDateTime = absolute times.
+    ncoeff  : SAC NCOEFF, filter length INCLUDING the leading 1
+              (prediction order = ncoeff-1). 2..100. Default 30.
+    mu      : "off"/0 -> non-adaptive; "on" -> mu = 1.95 / sum|rho(0..p)|;
+              float -> that value.
+    epsilon : "off" -> try 0, 1e-5, ..., 1e-2 until stable (SAC default);
+              "on" -> single pass with epsilon = 0;
+              float -> single pass with that ridge value (relative:
+              rho(0) <- rho(0) * (1 + epsilon)).
+    update  : adaptive-mode coefficient update (only used when mu != 0):
+              "sac" -> exactly as SAC's wiener.c: A_k -= mu * x[n] * x[n-k]
+                       (uses the input sample, no feedback from the error);
+              "lms" -> standard LMS: A_k -= mu * e[n] * x[n-k]. Results
+                       differ from SAC. For "lms", mu="on" is a SAC-style
+                       heuristic; a safe LMS step is mu < 2/(p*rho(0)/M).
+    inplace : modify the given trace instead of a copy.
+
+    Returns
+    -------
+    obspy.Trace with the residual (whitened) signal. Design info is stored in
+    tr.stats.wiener = {"epsilon", "stable", "mu", "ncoeff"}.
+    """
+
+    MAX_NCOEFF = 100  # SAC limit (fixed-size arrays in the C code)
+    KAPPA_LIMIT = 0.999  # SAC stability threshold on reflection coefficients
+    EPS_SEQUENCE = (0.0, 1e-5, 1e-4, 1e-3, 1e-2)  # tried when EPSILON is OFF
+
     from scipy.signal import lfilter
 
     def autocorrelation(x, start, wlen, nlags):
@@ -1865,39 +1899,7 @@ def wiener(trace, window=(0.0, 10.0), ncoeff=30, mu="off", epsilon="off",
             a[L] = k
         return a, refl
 
-    MAX_NCOEFF = 100  # SAC limit (fixed-size arrays in the C code)
-    KAPPA_LIMIT = 0.999  # SAC stability threshold on reflection coefficients
-    EPS_SEQUENCE = (0.0, 1e-5, 1e-4, 1e-3, 1e-2)  # tried when EPSILON is OFF
 
-    """
-    Design and apply a SAC-style adaptive Wiener (prediction-error) filter.
-
-    Parameters
-    ----------
-    trace   : obspy.Trace
-    window  : (t0, t1) design window. Floats = seconds from trace start
-              (SAC "B t0 t1"); UTCDateTime = absolute times.
-    ncoeff  : SAC NCOEFF, filter length INCLUDING the leading 1
-              (prediction order = ncoeff-1). 2..100. Default 30.
-    mu      : "off"/0 -> non-adaptive; "on" -> mu = 1.95 / sum|rho(0..p)|;
-              float -> that value.
-    epsilon : "off" -> try 0, 1e-5, ..., 1e-2 until stable (SAC default);
-              "on" -> single pass with epsilon = 0;
-              float -> single pass with that ridge value (relative:
-              rho(0) <- rho(0) * (1 + epsilon)).
-    update  : adaptive-mode coefficient update (only used when mu != 0):
-              "sac" -> exactly as SAC's wiener.c: A_k -= mu * x[n] * x[n-k]
-                       (uses the input sample, no feedback from the error);
-              "lms" -> standard LMS: A_k -= mu * e[n] * x[n-k]. Results
-                       differ from SAC. For "lms", mu="on" is a SAC-style
-                       heuristic; a safe LMS step is mu < 2/(p*rho(0)/M).
-    inplace : modify the given trace instead of a copy.
-
-    Returns
-    -------
-    obspy.Trace with the residual (whitened) signal. Design info is stored in
-    tr.stats.wiener = {"epsilon", "stable", "mu", "ncoeff"}.
-    """
 
     if not 2 <= ncoeff <= MAX_NCOEFF:
         raise ValueError(f"ncoeff must be between 2 and {MAX_NCOEFF}")

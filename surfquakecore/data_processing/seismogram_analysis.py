@@ -20,7 +20,7 @@ from surfquakecore.data_processing.seismicUtils import SeismicUtils
 from surfquakecore.spectral.cwtrun import TraceCWTResult
 from surfquakecore.spectral.specrun import TraceSpectrumResult, TraceSpectrogramResult, TraceCrossSpectralResult
 from typing import Optional
-
+from datetime import datetime
 
 class SeismogramData:
 
@@ -316,12 +316,18 @@ class SeismogramData:
                 if _config['name'] == 'flip':
                     tr = flip(tr)
 
-                if _config['name'] == 'wiener':
-                    window = (_config['window_start'], _config['window_end'])
-                    ncoeff = _config.pop("ncoeff", 30)
-                    mu = _config.pop("mu", "off")
-                    epsilon = _config.pop("epsilon", "off")
-                    tr = wiener(tr, window=window, ncoeff=ncoeff, mu=mu, epsilon=epsilon)
+                if _config['name'] == 'wiener_filter':
+                    # SAC WIENER prediction-error filter. Window: seconds from the trace
+                    # start, or absolute times (YAML dates arrive as datetime -> UTCDateTime).
+                    # .get (not .pop): the same config is reused for every trace.
+                    window = tuple(UTCDateTime(t) if isinstance(t, datetime) else t
+                                   for t in (_config['window_start'], _config['window_end']))
+                    tr = wiener(tr, window=window,
+                                ncoeff=_config.get("ncoeff", 30),
+                                mu=_config.get("mu", "off"),
+                                epsilon=_config.get("epsilon", "off"),
+                                update=_config.get("update", "sac"))
+                    tr.stats.pop("wiener", None)  # design info, not needed in the header
 
                 if _config['name'] == 'rq':
                     tr = remove_q(tr, q=_config['q'], r=_config['r'], c=_config['c'],

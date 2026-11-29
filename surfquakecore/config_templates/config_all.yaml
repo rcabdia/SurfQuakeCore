@@ -191,9 +191,13 @@ Analysis:
   process_20:
     name: 'flip'
 
-  # --- wiener [trace]: SAC WIENER adaptive prediction-error filter (prewhitening)
+  # --- wiener_filter [trace]: SAC WIENER adaptive prediction-error filter (prewhitening)
+  #   (not the same as wiener_smoothing, the scipy noise filter above)
   #   window_start / window_end: design window (seconds from the trace start, or UTC times)
-  #   optional: ncoeff (2-100, default 30), mu, epsilon
+  #   optional: ncoeff  (2-100, default 30; filter length including the leading 1)
+  #             mu      ('off' default = fixed filter, 'on' = SAC step, or a number)
+  #             epsilon ('off' default = SAC search 0..1e-2 until stable, 'on' = 0, or a number)
+  #             update  ('sac' default, as SAC; 'lms' = standard LMS; only used with mu)
   process_21:
     name: 'wiener_filter'
     window_start: 0
