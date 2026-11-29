@@ -759,10 +759,17 @@ class TraceCrossSpectralResult:
         -------
         list of TraceCrossSpectralResult (one per target trace)
         """
+
+        # local import: keeps specrun light and avoids import cycles
+        from surfquakecore.data_processing.processing_methods import resolve_reference_index
+
         st = stream.copy()
         if len(st) < 2:
             print("[WARNING] Need at least two traces for coherence / transfer function")
             return []
+
+        # reference: index (int) or trace id "NET.STA.LOC.CHA" (str)
+        reference = resolve_reference_index(st, reference)
 
         sr = st[0].stats.sampling_rate
         for tr in st:

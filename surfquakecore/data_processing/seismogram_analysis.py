@@ -6,7 +6,7 @@ from surfquakecore.data_processing.processing_methods import spectral_derivative
     add_frequency_domain_noise, normalize, wavelet_denoise, safe_downsample, smoothing, \
     trace_envelope, trim_trace, compute_entropy_trace, compute_snr, downsample_trace, particle_motion, \
     rename_trace, whiten_new_band_freq_single, run_chop_data, reverse, flip, wiener, wiener_smoothing, deconvolve, \
-    add_seismic_noise, apply_cross_correlation
+    add_seismic_noise, apply_cross_correlation, resolve_reference_index
 from surfquakecore.data_processing.wavelet import robust_zscore
 from surfquakecore.spectral.ceprun import TraceCepstrogramResult, TraceCepstrumResult
 
@@ -424,8 +424,9 @@ class StreamProcessing:
             Stream: New stream with correlation functions as Trace objects.
         """
 
-        reference_idx = step_config.get("reference_idx", 0)
-        normalize = step_config.get("normalize", 'full')
+        # index (int) or trace id "NET.STA.LOC.CHA" (str); resolved inside deconvolve()
+        reference_idx = step_config.get("reference_idx", step_config.get("reference", 0))
+        normalize_method = step_config.get("normalize", True)
         strict = step_config.get("trim", False)
 
         if "water_level" in step_config.keys():
@@ -439,7 +440,7 @@ class StreamProcessing:
             gaussian_filter = None
 
         self.stream = deconvolve(self.stream, reference=reference_idx, water_level=water_level,
-                                 tshift=0.0, normalize=normalize, trim=strict, taper_pct=0.05,
+                                 tshift=0.0, normalize=normalize_method, trim=strict, taper_pct=0.05,
                                  gaussian_filter=gaussian_filter)
 
         return self.stream
@@ -462,7 +463,8 @@ class StreamProcessing:
 
         Parameters:
             step_config (dict):
-                - "reference" (or "reference_idx"): index of the reference trace (default: 0)
+                - "reference" (or "reference_idx"): the reference trace, as its index (int)
+                  or its trace id "NET.STA.LOC.CHA" (str) (default: 0)
                 - "output": quantity stored in Trace.data (default: "amplitude")
                       "amplitude"           |Gxy|  (cross-spectral density magnitude)
                       "phase"               angle(Gxy) in degrees
@@ -497,8 +499,8 @@ class StreamProcessing:
             print("[WARNING] Need at least two traces for cross-spectrum")
             return self.stream
 
-        if not 0 <= reference_idx < len(self.stream):
-            raise IndexError(f"Reference index {reference_idx} out of range (stream has {len(self.stream)} traces)")
+        # index (int) or trace id (str) -> index; raises a clear error if invalid
+        reference_idx = resolve_reference_index(self.stream, reference_idx)
 
         kwargs = {"method": step_config.get("method", "welch"),
                   "win": step_config.get("win"),

@@ -19,7 +19,10 @@ def validate_cross_spectrum(config):
     require_keys(config,['reference_idx'])
     require_keys(config, ['output_path'])
 
-    require_type(config, "reference_idx", int)
+    # reference: index (int) or trace id "NET.STA.LOC.CHA" (str)
+    require_type(config, "reference_idx", (int, str))
+    if isinstance(config["reference_idx"], bool):
+        raise ValueError("Key 'reference_idx' must be an int index or a trace id string, got bool")
     require_type(config, "method", str)
     require_type(config, "win", float)
     require_type(config, "overlap_percent", float)

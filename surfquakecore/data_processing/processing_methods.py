@@ -1072,8 +1072,9 @@ def deconvolve(stream, reference=0, water_level=0.01, gaussian_filter=None,
     ----------
     stream : obspy.Stream
         Input stream (it is copied, the original is not modified).
-    reference : int
-        Index of the reference trace (the "source" being deconvolved out).
+    reference : int or str
+        Index of the reference trace (the "source" being deconvolved out),
+        or its trace id "NET.STA.LOC.CHA".
     water_level : float
         Water-level fraction c of the maximum reference power spectrum
         (typical 0.001-0.1). Larger = more stable but lower resolution.
@@ -1098,6 +1099,10 @@ def deconvolve(stream, reference=0, water_level=0.01, gaussian_filter=None,
     if len(st) == 0:
         print("[WARNING] Empty stream for deconvolution")
         return Stream()
+
+    # Resolve before trimming: the id/index refers to the input stream
+    reference = resolve_reference_index(st, reference)
+
     if water_level < 0:
         raise ValueError("water_level must be >= 0.")
 
