@@ -30,6 +30,50 @@ except:
 from typing import Union, Sequence
 
 
+def resolve_reference_index(stream, reference=0):
+    """
+    Position of the reference (master) trace in the stream.
+
+    Parameters:
+        stream: obspy Stream or list of Trace
+        reference: int index, or str with the trace id ("NET.STA.LOC.CHA").
+            A string made of digits (e.g. "2", as read from the command line)
+            is taken as an index unless it matches a trace id.
+
+    Returns:
+        int: index of the reference trace.
+
+    Raises:
+        ValueError: the id is not in the stream, or it appears more than once.
+        IndexError: the index is out of range.
+        TypeError: reference is neither int nor str.
+    """
+    n = len(stream)
+
+    if isinstance(reference, str):
+        ids = [tr.id for tr in stream]
+        matches = [i for i, tr_id in enumerate(ids) if tr_id == reference.strip()]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            raise ValueError(f"Reference id '{reference}' appears {len(matches)} times in the stream "
+                             f"(positions {matches}); use an index instead.")
+        if reference.strip().lstrip("-").isdigit():
+            reference = int(reference)
+        else:
+            raise ValueError(f"Reference id '{reference}' not found in the stream. "
+                             f"Available ids: {ids}")
+
+    # bool is a subclass of int: reject it explicitly
+    if isinstance(reference, bool) or not isinstance(reference, (int, np.integer)):
+        raise TypeError(f"Reference must be an int index or a trace id string, "
+                        f"got {type(reference).__name__}")
+
+    if not 0 <= reference < n:
+        raise IndexError(f"Reference index {reference} out of range (stream has {n} traces)")
+
+    return int(reference)
+
 def next_power_of_2(n):
     """
     Return next power of 2 greater than or equal to n
@@ -933,29 +977,30 @@ def downsample_trace(trace, factor=10, to_int=False, scale_target=1000):
 
 
 def apply_cross_correlation(stream, reference=0, mode='full', normalize='full', trim=True, conv=False):
-
     """
-    Cross-correlate all traces in the stream with respect to a reference trace.
+        Cross-correlate all traces in the stream with respect to a reference trace.
 
-    Parameters:
-        step_config (dict):
-            - "stream": Original Stream
-            - "normalize": normalization type (default: 'full')
-            - "mode": correlation mode ('full', 'valid', 'same')
-            - "reference": index of the reference trace (default: 0)
-            - "strict": if True, all traces must align in time (default: True)
-            - "conv": if True, Performs convolution instead of correlation
+        Parameters:
+            stream: Original Stream (it is copied, the original is not modified)
+            reference: index of the reference trace, or its trace id
+                "NET.STA.LOC.CHA" (default: 0)
+            mode: correlation mode ('full', 'valid', 'same')
+            normalize: normalization type (default: 'full')
+            trim: if True, all traces are trimmed to the common time window (default: True)
+            conv: if True, performs convolution instead of correlation
 
-    Returns:
-        Stream: New stream with correlation functions as Trace objects.
-    """
+        Returns:
+            Stream: New stream with correlation functions as Trace objects.
+        """
 
-
-    st = stream.copy()
+    st = Stream(list(stream)).copy()  # accepts a Stream or a plain list of Trace
 
     if len(st) == 0:
         print("[WARNING] Empty stream for cross-correlation")
         return Stream()
+
+    # Resolve before trimming: the id/index refers to the input stream
+    reference = resolve_reference_index(st, reference)
 
     # Ensure uniform sampling rate and trim to common time window and ensure aligned length
     sr = st[0].stats.sampling_rate

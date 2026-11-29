@@ -154,7 +154,8 @@ Analysis:
   # --- cross_correlate: correlate every trace with the reference trace
   #   mode:          full | valid | same
   #   normalize:     full | naive (normalised correlation coefficient)
-  #   reference_idx: index of the reference trace
+  #   reference_idx: reference (master) trace, as its index in the stream (0)
+  #                  or as its trace id between quotes ('ES.ELOB..HHZ')
   #   trim:          True = cut all traces to the common time window first
 
 #  process_5:

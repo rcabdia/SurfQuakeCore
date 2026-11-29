@@ -2127,111 +2127,101 @@ class PlotCommandPrompt:
 
     def _cmd_xcorr(self, args):
         """
-        Cross-correlate current traces with respect to a reference.
+        Cross-correlate current traces with respect to a reference (master) trace.
 
         Usage:
-            xcorr [--ref <index>] [--mode <mode>] [--normalize <normalize>] [--trim True|False]
+            xcorr [--ref <index|trace_id>] [--mode <mode>] [--normalize <normalize>] [--trim True|False]
 
         Example:
             >> xcorr --ref 0 --mode full --normalize full --trim True
+            >> xcorr --ref ES.ELOB..HHZ
         """
-
-        from surfquakecore.data_processing.processing_methods import apply_cross_correlation
-
-        # Default parameters
-        params = {
-            "reference": 0,
-            "mode": "full",
-            "normalize": "full",
-            "trim": True,
-        }
-
-        # Parse arguments
-        it = iter(args[1:])
-        for arg in it:
-            if arg == "--ref":
-                params["reference"] = int(next(it))
-            elif arg == "--mode":
-                params["mode"] = next(it)
-            elif arg == "--normalize":
-                params["normalize"] = next(it)
-            elif arg == "--trim":
-                val = next(it)
-                params["trim"] = val.lower() == "true"
-
-        # Input stream
-        stream = getattr(self.plot_proj, "trace_list", [])
-        if not stream:
-            print("[ERROR] No traces available for cross-correlation.")
-            return
-
-        print(f"[INFO] Running cross-correlation with parameters: {params}")
-
-        try:
-            cc_stream = apply_cross_correlation(stream, **params)
-            self.plot_proj.trace_list = list(cc_stream)
-            self.plot_proj.current_page = 0
-            self.plot_proj.clear_plot()
-            self.plot_proj.plot(page=0)
-            print(f"[INFO] Cross-correlation complete. {len(cc_stream)} traces plotted.")
-            self.prompt_active = False
-            self._exit_code = "replot"  # ← señal nueva
-        except Exception as e:
-            print(f"[ERROR] Cross-correlation failed: {e}")
+        self._run_cross_correlation(args, conv=False)
 
     def _cmd_conv(self, args):
         """
-        Cross-correlate current traces with respect to a reference.
+        Convolve current traces with respect to a reference (master) trace.
 
         Usage:
-            conv [--ref <index>] [--mode <mode>] [--normalize <normalize>] [--trim True|False]
+            conv [--ref <index|trace_id>] [--mode <mode>] [--trim True|False]
 
         Example:
-            >> conv --ref 0 --mode full --normalize full --trim True
+            >> conv --ref 0 --mode full --trim True
+            >> conv --ref ES.ELOB..HHZ
         """
+        self._run_cross_correlation(args, conv=True)
 
+    def _run_cross_correlation(self, args, conv=False):
+        """Shared parser/runner of xcorr (conv=False) and conv (conv=True)."""
+        from obspy import Stream
         from surfquakecore.data_processing.processing_methods import apply_cross_correlation
+
+        cmd = "conv" if conv else "xcorr"
+        label = "Convolution" if conv else "Cross-correlation"
 
         # Default parameters
         params = {
-            "reference": 0,
             "mode": "full",
             "normalize": "full",
             "trim": True,
         }
+        ref_arg = "0"
 
         # Parse arguments
         it = iter(args[1:])
-        for arg in it:
-            if arg == "--ref":
-                params["reference"] = int(next(it))
-            elif arg == "--mode":
-                params["mode"] = next(it)
-            elif arg == "--normalize":
-                params["normalize"] = next(it)
-            elif arg == "--trim":
-                val = next(it)
-                params["trim"] = val.lower() == "False"
-
-        # Input stream
-        stream = getattr(self.plot_proj, "trace_list", [])
-        if not stream:
-            print("[ERROR] No traces available for cross-correlation.")
+        opt = None
+        try:
+            for opt in it:
+                if opt == "--ref":
+                    ref_arg = next(it)
+                elif opt == "--mode":
+                    params["mode"] = next(it)
+                elif opt == "--normalize":
+                    params["normalize"] = next(it)
+                elif opt == "--trim":
+                    params["trim"] = self._as_bool(next(it))
+                else:
+                    print(f"[ERROR] Unknown option: {opt}. Type 'help {cmd}'.")
+                    return
+        except StopIteration:
+            print(f"[ERROR] Missing value for {opt}.")
+            return
+        except ValueError as e:
+            print(f"[ERROR] Invalid value for {opt}: {e}")
             return
 
-        print(f"[INFO] Running cross-correlation with parameters: {params}")
+        if params["mode"] not in ("full", "valid", "same"):
+            print("[ERROR] --mode must be full, valid or same.")
+            return
+
+        # Input stream
+        stream = list(getattr(self.plot_proj, "trace_list", []))
+        if not stream:
+            print(f"[ERROR] No traces available for {label.lower()}.")
+            return
+
+        # Reference: position in the trace list, or a trace id
+        ref = self._resolve_reference(ref_arg, stream)
+        if ref is None:
+            return
+        params["reference"] = ref
+
+        print(f"[INFO] Running {label.lower()} with reference {stream[ref].id}: {params}")
 
         try:
-            cc_stream = apply_cross_correlation(stream, **params, conv=True)
+            cc_stream = apply_cross_correlation(Stream(stream), **params, conv=conv)
+            if len(cc_stream) == 0:
+                print(f"[ERROR] {label} produced no traces.")
+                return
             self.plot_proj.trace_list = list(cc_stream)
             self.plot_proj.current_page = 0
             self.plot_proj.clear_plot()
             self.plot_proj.plot(page=0)
-            print(f"[INFO] Cross-correlation complete. {len(cc_stream)} traces plotted.")
+            print(f"[INFO] {label} complete. {len(cc_stream)} traces plotted.")
             self.prompt_active = False
             self._exit_code = "replot"  # ← señal nueva
         except Exception as e:
-            print(f"[ERROR] Cross-correlation failed: {e}")
+            print(f"[ERROR] {label} failed: {e}")
 
     @staticmethod
     def _as_bool(value):
@@ -3051,34 +3041,35 @@ class PlotCommandPrompt:
                 Example:
                     >> pm
             """,
-
-            "xcorr": """
-            xcorr [--ref <index>] [--mode <mode>] [--normalize <normalize>] [--trim True|False]
-                Cross-correlate currently displayed traces against a reference trace.
+            "xcorr": """  
+            xcorr [--ref <index|trace_id>] [--mode <mode>] [--normalize <normalize>] [--trim True|False]
+                Cross-correlate all loaded traces against a reference (master) trace.
 
                 Parameters:
-                    --ref         Reference trace index (default: 0)
+                    --ref         Reference trace: index in the trace list or trace id
+                                  NET.STA.LOC.CHA (default: 0)
                     --mode        Correlation mode: full, same, valid (default: full)
-                    --normalize   Normalization mode: full, partial, etc. (default: full)
-                    --trim      True: enforce same start/end times (default: False)
+                    --normalize   Normalization mode: full, naive (default: full)
+                    --trim        True: trim to the common start/end times (default: True)
 
-                Example:
+                Examples:
                     >> xcorr --ref 0 --mode full --normalize full --trim False
+                    >> xcorr --ref ES.ELOB..HHZ
             """,
             "conv": """
-                    conv [--ref <index>] [--mode <mode>] [--normalize <normalize>] [--trim True|False]
-                        Cross-correlate currently displayed traces against a reference trace.
+                    conv [--ref <index|trace_id>] [--mode <mode>] [--trim True|False]
+                        Convolve all loaded traces with a reference (master) trace.
 
                         Parameters:
-                            --ref         Reference trace index (default: 0)
-                            --mode        Correlation mode: full, same, valid (default: full)
-                            --normalize   Normalization mode: full, partial, etc. (default: full)
-                            --trim      True: enforce same start/end times (default: False)
+                            --ref         Reference trace: index in the trace list or trace id
+                                          NET.STA.LOC.CHA (default: 0)
+                            --mode        Mode: full, same, valid (default: full)
+                            --trim        True: trim to the common start/end times (default: True)
 
-                        Example:
-                            >> conv --ref 0 --mode full --normalize full --trim False
+                        Examples:
+                            >> conv --ref 0 --mode full --trim False
+                            >> conv --ref ES.ELOB..HHZ
                     """,
-
             "cwt": """
             cwt <index> <wavelet> <param> [<fmin> <fmax>]
                 Perform Continuous Wavelet Transform (CWT) on a trace.

@@ -6,7 +6,7 @@ from surfquakecore.data_processing.processing_methods import spectral_derivative
     add_frequency_domain_noise, normalize, wavelet_denoise, safe_downsample, smoothing, \
     trace_envelope, trim_trace, compute_entropy_trace, compute_snr, downsample_trace, particle_motion, \
     rename_trace, whiten_new_band_freq_single, run_chop_data, reverse, flip, wiener, wiener_smoothing, deconvolve, \
-    add_seismic_noise
+    add_seismic_noise, apply_cross_correlation
 from surfquakecore.data_processing.wavelet import robust_zscore
 from surfquakecore.spectral.ceprun import TraceCepstrogramResult, TraceCepstrumResult
 
@@ -685,87 +685,28 @@ class StreamProcessing:
 
     def apply_cross_correlation(self, step_config, conv=False):
         """
-        Cross-correlate all traces in the stream with respect to a reference trace.
+        Cross-correlate (or convolve) all traces in the stream with respect to a reference trace.
+        The work is done by processing_methods.apply_cross_correlation.
 
         Parameters:
             step_config (dict):
                 - "normalize": normalization type (default: 'full')
                 - "mode": correlation mode ('full', 'valid', 'same')
-                - "reference": index of the reference trace (default: 0)
-                - "strict": if True, all traces must align in time (default: True)
-                - "conv": if True, Performs convolution instead of correlation
+                - "reference_idx" (or "reference"): the reference (master) trace, given as its
+                  index in the stream (int) or its trace id "NET.STA.LOC.CHA" (str) (default: 0)
+                - "trim": if True, all traces are trimmed to the common time window (default: False)
+            conv: if True, performs convolution instead of correlation
         Returns:
             Stream: New stream with correlation functions as Trace objects.
         """
-        normalize = step_config.get("normalize", 'full')
-        mode = step_config.get("mode", 'full')
-        reference_idx = step_config.get("reference_idx", 0)
-        strict = step_config.get("trim", False)
+        reference = step_config.get("reference_idx", step_config.get("reference", 0))
 
-        st = self.stream.copy()
-
-        if len(st) == 0:
-            print("[WARNING] Empty stream for cross-correlation")
-            return Stream()
-
-        # Ensure uniform sampling rate and trim to common time window and ensure aligned length
-        sr = st[0].stats.sampling_rate
-
-        if strict:
-
-            for tr in st:
-                if tr.stats.sampling_rate != sr:
-                    raise ValueError("Inconsistent sampling rates in stream.")
-
-            common_start = max(tr.stats.starttime for tr in st)
-            common_end = min(tr.stats.endtime for tr in st)
-            st.trim(starttime=common_start, endtime=common_end, pad=True, fill_value=0)
-            npts = st[0].stats.npts
-
-            for tr in st:
-                if tr.stats.npts != npts:
-                    raise ValueError("Traces do not have same number of samples after trimming.")
-        else:
-            # In flexible mode, no trimming
-            pass  # Traces may have different start times or lengths
-
-        ref_trace = st[reference_idx]
-        cc_stream = Stream()
-
-        for i, tr in enumerate(st):
-            try:
-                if conv:
-                    tr = reverse(tr)
-                    cc = correlate_template(tr, ref_trace, mode=mode, normalize=None, demean=True, method='auto')
-                else:
-                    cc = correlate_template(tr, ref_trace, mode=mode, normalize=normalize, demean=True, method='auto')
-            except Exception as e:
-                print(f"[WARNING] Failed to correlate {tr.id} with {ref_trace.id}: {e}")
-                continue
-
-            cc_tr = Trace(data=cc)
-            cc_tr.stats.sampling_rate = sr
-            cc_tr.stats.network = tr.stats.network
-            cc_tr.stats.station = ref_trace.stats.station + "_" + tr.stats.station
-            cc_tr.stats.channel = tr.stats.channel[0:1] + "X" + tr.stats.channel[-1]
-            cc_tr.stats.correlation_with = ref_trace.id
-            cc_tr.stats.original_trace = tr.id
-            cc_tr.stats.is_autocorrelation = (i == reference_idx)
-
-            if strict:
-                # sample index of zero lag in the correlate_template output
-                n_ref, n_dat = len(ref_trace.data), len(tr.data)
-                if mode == 'full':
-                    c = n_ref - 1
-                elif mode == 'valid':
-                    c = 0
-                else:  # 'same'
-                    c = (n_ref - 1) - (n_dat + n_ref - 1 - len(cc)) // 2
-                cc_tr.stats.mid_point = (cc_tr.stats.starttime + c / cc_tr.stats.sampling_rate).timestamp
-
-            cc_stream.append(cc_tr)
-
-        return cc_stream
+        return apply_cross_correlation(self.stream,
+                                       reference=reference,
+                                       mode=step_config.get("mode", 'full'),
+                                       normalize=step_config.get("normalize", 'full'),
+                                       trim=step_config.get("trim", False),
+                                       conv=conv)
 
     def apply_rotation(self, step_config):
 
