@@ -264,7 +264,6 @@ Analysis:
 #    expression: 'sqrt(tr1**2 + tr2**2)'
 #    trim: True
 #    fill_gaps: True
-#    resample: 100.0
 
 
   # ===========================================================================
