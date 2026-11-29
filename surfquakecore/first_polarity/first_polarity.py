@@ -10,6 +10,7 @@ import platform
 import shutil
 import subprocess
 from pathlib import Path
+import numpy as np
 import pandas as pd
 import os
 from obspy import read_events, Catalog
@@ -233,7 +234,12 @@ class FirstPolarity:
                 return candidate
             i += 1
 
-    def run_focmec(self, input_focmec_path, num_wrong_polarities, new_output_path=None):
+    def run_focmec(self, input_focmec_path, num_wrong_polarities, new_output_path=None, max_solutions=5000):
+        """
+        :param num_wrong_polarities: allowed (weighted) P polarity errors
+        :param max_solutions: FOCMEC stops after this many acceptable solutions. If it is reached, the search
+            of the B axis is not complete and part of the possible mechanisms is never tested.
+        """
         input_focmec_path = Path(input_focmec_path).resolve()
         workdir = input_focmec_path.parent  # run where the .inp and focmec_run live
 
@@ -249,8 +255,8 @@ class FirstPolarity:
         # Script that feeds focmec (here-doc content)
         focmec_bash_path = workdir / "focmec_run"
 
-        # Update the focmec_run with the desired wrong polarities
-        self.edit_focmec_run(num_wrong_polarities, str(focmec_bash_path))
+        # Update the focmec_run with the desired wrong polarities and maximum number of solutions
+        self.edit_focmec_run(num_wrong_polarities, str(focmec_bash_path), max_solutions=max_solutions)
 
         # Ensure the input file is in the working directory (focmec expects relative names)
         if input_focmec_path.parent != workdir:
@@ -281,6 +287,11 @@ class FirstPolarity:
         # Parse the .lst to build an output base name (expects the file to be in workdir)
         if not focmec_lst.exists():
             raise FileNotFoundError(f"Expected focmec output not found: {focmec_lst}")
+
+        with open(focmec_lst, "r", errors="replace") as f:
+            if "Reached chosen maximum" in f.read():
+                print(f"[WARNING] FOCMEC reached the maximum of {max_solutions} solutions: the search is not "
+                      f"complete. Increase the maximum number of solutions (-s) or reduce the allowed errors (-a).")
 
         try:
             output_ref = FirstPolarity.extract_name(str(focmec_lst))
@@ -327,6 +338,128 @@ class FirstPolarity:
         focal_mechanism = self.__get_minimum_misfit(catalog[0].focal_mechanisms)
         return catalog, focal_mechanism
 
+    CATALOG_COLUMNS = ["date_id", "latitude", "longitude", "depth_km",
+                       "plane_1_strike", "plane_1_dip", "plane_1_slip_rake",
+                       "plane_2_strike", "plane_2_dip", "plane_2_slip_rake",
+                       "P_axis_trend", "P_axis_plunge", "T_axis_trend", "T_axis_plunge",
+                       "misfit", "number_of_polarities", "azimuthal_gap", "number_of_solutions",
+                       "number_of_best_solutions", "axes_spread"]
+
+    def solution_summary(self, focmec_lst):
+        """
+        Origin and preferred (minimum misfit) solution of a FOCMEC .lst file.
+
+        :param focmec_lst: path to the .lst file written by run_focmec
+        :return: dict with the keys of CATALOG_COLUMNS, or None if the file has no solution
+        """
+        from obspy import UTCDateTime
+
+        ref = FirstPolarity.extract_name(focmec_lst)
+        cat, _ = self.extract_focmec_info(focmec_lst)
+        if ref is None or len(cat) == 0 or len(cat[0].focal_mechanisms) == 0:
+            return None
+        solutions = cat[0].focal_mechanisms
+        focal_mechanism, n_best, spread = self.preferred_solution(solutions)
+
+        origin_time = UTCDateTime.strptime(f"{ref['date']} {ref['time']}", "%d/%m/%Y %H:%M:%S.%f")
+        plane_1 = focal_mechanism.nodal_planes.nodal_plane_1
+        plane_2 = focal_mechanism.nodal_planes.nodal_plane_2
+        extra = self.parse_solution_block(focal_mechanism.comments[0]["text"])
+        p_axis = extra.get("P,T", {})  # first pair of the "Trend, Plunge of P,T" line
+        t_axis = extra.get("P,N", {})  # second pair
+
+        return {"date_id": origin_time.strftime("%Y-%m-%d %H:%M:%S.%f"),
+                "latitude": ref["latitude"], "longitude": ref["longitude"], "depth_km": ref["depth_km"],
+                "plane_1_strike": plane_1.strike, "plane_1_dip": plane_1.dip, "plane_1_slip_rake": plane_1.rake,
+                "plane_2_strike": plane_2.strike if plane_2 else None,
+                "plane_2_dip": plane_2.dip if plane_2 else None,
+                "plane_2_slip_rake": plane_2.rake if plane_2 else None,
+                "P_axis_trend": p_axis.get("Trend"), "P_axis_plunge": p_axis.get("Plunge"),
+                "T_axis_trend": t_axis.get("Trend"), "T_axis_plunge": t_axis.get("Plunge"),
+                "misfit": focal_mechanism.misfit,
+                "number_of_polarities": focal_mechanism.station_polarity_count,
+                "azimuthal_gap": focal_mechanism.azimuthal_gap,
+                "number_of_solutions": len(solutions),
+                "number_of_best_solutions": n_best,
+                "axes_spread": spread}
+
+    @staticmethod
+    def _axis_vector(trend, plunge):
+        """Unit vector (north, east, down) of an axis given by trend and plunge in degrees."""
+        t, p = np.radians(trend), np.radians(plunge)
+        return np.array([np.cos(p) * np.cos(t), np.cos(p) * np.sin(t), np.sin(p)])
+
+    def preferred_solution(self, solutions):
+        """
+        FOCMEC gives all the solutions with an acceptable number of polarity errors, without a preferred one.
+        Among the solutions with the minimum misfit, take the most central one: the solution whose P and T axes
+        are closest to the mean P and T axes of that group.
+
+        :param solutions: list of obspy FocalMechanism (one .lst file)
+        :return: (preferred FocalMechanism, number of minimum-misfit solutions,
+                  mean angle in degrees between the P and T axes of the group and those of the preferred solution)
+        """
+        misfits = [s.misfit for s in solutions]
+        if any(m is None for m in misfits):
+            best = list(solutions)  # no misfit information: use all the solutions
+        else:
+            best = [s for s in solutions if np.isclose(s.misfit, min(misfits))]
+
+        p_axes, t_axes, valid = [], [], []
+        for s in best:
+            extra = self.parse_solution_block(s.comments[0]["text"])
+            if "P,T" in extra and "P,N" in extra:
+                p_axes.append(self._axis_vector(extra["P,T"]["Trend"], extra["P,T"]["Plunge"]))
+                t_axes.append(self._axis_vector(extra["P,N"]["Trend"], extra["P,N"]["Plunge"]))
+                valid.append(s)
+        if not valid:
+            return best[0], len(best), None
+
+        p_axes, t_axes = np.array(p_axes), np.array(t_axes)
+
+        def mean_axis(v):
+            # axes have no sign: principal eigenvector of the orientation tensor
+            w, e = np.linalg.eigh(v.T @ v)
+            return e[:, -1]
+
+        p_mean, t_mean = mean_axis(p_axes), mean_axis(t_axes)
+        ang_p = np.degrees(np.arccos(np.clip(np.abs(p_axes @ p_mean), 0, 1)))
+        ang_t = np.degrees(np.arccos(np.clip(np.abs(t_axes @ t_mean), 0, 1)))
+        i = int(np.argmin(ang_p + ang_t))
+
+        # spread of the group around the preferred solution
+        sp = np.degrees(np.arccos(np.clip(np.abs(p_axes @ p_axes[i]), 0, 1)))
+        st = np.degrees(np.arccos(np.clip(np.abs(t_axes @ t_axes[i]), 0, 1)))
+        spread = float(np.mean((sp + st) / 2))
+        return valid[i], len(best), spread
+
+    def write_catalog(self, focmec_lst_files, output_file):
+        """
+        Write one line per event (preferred solution of each .lst file), sorted by origin time.
+        The table can be used as the focal mechanisms file of the source parameters (date_id, plane_1_*).
+
+        :param focmec_lst_files: list of .lst files written by run_focmec
+        :param output_file: path to the catalog (semicolon separated)
+        :return: the catalog as a DataFrame
+        """
+        rows = []
+        for lst in focmec_lst_files:
+            try:
+                row = self.solution_summary(lst)
+            except Exception as e:
+                print(f"Catalog: cannot read {lst}: {e}")
+                continue
+            if row is None:
+                print(f"Catalog: no solution in {lst}")
+                continue
+            rows.append(row)
+
+        df = pd.DataFrame(rows, columns=self.CATALOG_COLUMNS)
+        df = df.sort_values("date_id").reset_index(drop=True)
+        df.to_csv(output_file, sep=";", index=False)
+        print(f"Focal mechanism catalog with {len(df)} events written to {output_file}")
+        return df
+
     def __get_minimum_misfit(self, focal_mechanism):
         mismifits = []
         for i, focal in enumerate(focal_mechanism):
@@ -338,7 +471,7 @@ class FirstPolarity:
         else:
             return None
 
-    def edit_focmec_run(self, new_float_value, focmec_bash_path):
+    def edit_focmec_run(self, new_float_value, focmec_bash_path, max_solutions=None):
         """
         Edits a specific line in the text file to update the float value and writes it to a new location.
 
@@ -346,6 +479,7 @@ class FirstPolarity:
             input_path (str): The path to the input template file.
             output_path (str): The path to save the modified file.
             new_float_value (float): The new float value to replace in the specific line.
+            max_solutions (int): if given, the maximum number of acceptable solutions.
         """
 
         #output_path = os.path.join(os.path.dirname(FOC_MEC_BASH_PATH), "focmec_run")
@@ -360,7 +494,9 @@ class FirstPolarity:
                 parts = line.split()
                 parts[0] = f"{new_float_value:.1f}"  # Format the float with one decimal place
                 lines[i] = " ".join(parts) + '\n'  # Reconstruct the line
-                break
+            elif max_solutions is not None and "exit after this many acceptable solutions" in line:
+                parts = line.split(maxsplit=1)
+                lines[i] = f"{int(max_solutions)}\t{parts[1]}"
 
         # Write the modified content to the new file
         with open(focmec_bash_path, 'w') as file:
