@@ -949,7 +949,8 @@ def _focmec():
         -d, --hyp_folder        [REQUIRED] Path to folder containing hyp files
         -o, --output_folder     [REQUIRED] Path to the output folder
         -a, --accepted          [OPTIONAL] Number of accepted wrong polarities (float, default 1.0)
-
+        -m, --max_solutions     [OPTIONAL] FOCMEC stops after this many acceptable solutions (int, default 1000)
+        
         Example usage:
         > surfquake focmec -d ./folder_hyp_path -a 1.0 -o ./output_folder
 
@@ -961,10 +962,12 @@ def _focmec():
                         type=str)
     parser.add_argument("-a", "--accepted", required=False, help="Number of accepted wrong polarities",
                         type=float, default=1.0)
+    parser.add_argument("-m", "--max_solutions", required=False, help="Number of accepted wrong polarities",
+                        type=int, default=1000)
     parser.add_argument("-o", "--output_folder", required=True, help="output folder", type=str)
 
     args = parser.parse_args()
-
+    max_solutions = args.max_solutions
     hyp_folder = make_abs(args.hyp_folder)
     output_folder = make_abs(args.output_folder)
     files_list = FirstPolarity.find_hyp_files(hyp_folder)
@@ -978,7 +981,10 @@ def _focmec():
                     file_input = FirstPolarity().create_input(file, header)
 
                     if FirstPolarity.check_no_empty(file_input):
-                        FirstPolarity().run_focmec(file_input, args.accepted, output_folder)
+
+                        FirstPolarity().run_focmec(input_focmec_path=file_input,
+                                                   num_wrong_polarities=args.accepted, new_output_path=output_folder,
+                                                   max_solutions= max_solutions)
             except Exception as e:
                 print(f"Error processing file {file}: {e}")
                 traceback.print_exc()

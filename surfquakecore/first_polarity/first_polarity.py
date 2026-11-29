@@ -234,7 +234,7 @@ class FirstPolarity:
                 return candidate
             i += 1
 
-    def run_focmec(self, input_focmec_path, num_wrong_polarities, new_output_path=None, max_solutions=5000):
+    def run_focmec(self, input_focmec_path, num_wrong_polarities, new_output_path=None, max_solutions=1000):
         """
         :param num_wrong_polarities: allowed (weighted) P polarity errors
         :param max_solutions: FOCMEC stops after this many acceptable solutions. If it is reached, the search
