@@ -162,6 +162,38 @@ Analysis:
 #    name: 'particle_motion'
 #    output_path: './particle_motion'
 
+  # --- dop_filter: Degree-Of-Polarization filter per 3-component station
+  #   (Schimmel & Gallart 2004). The S-transform of Z/N/E is weighted by
+  #   DOP**power and inverted: polarized energy is kept, noise is attenuated.
+  #   Needs Z-N-E (or Z-1-2, Z-Y-X); with -i metadata the sensors are oriented
+  #   with the inventory first. Output is band-limited to fmin-fmax.
+  #   Cost grows with npts x nfreq: cut / resample long records first.
+  #   fmin, fmax:   band [Hz]                       (required)
+  #   mode:         elliptical = any elliptical motion (default)
+  #                 rayleigh   = elliptical in the vertical plane (DOP-E)
+  #                 linear     = stable semi-major axis (body waves)
+  #   nfreq, flog:  centre frequencies where the DOP is measured (log10 grid)
+  #   cycle:        periods in the S-transform window (2 sigma). Default 3
+  #   wlen:         DOP time window [samples] (default 7); wlenf: window
+  #                 wlen = wlenf*fmax/f, grows with the period (0 = off)
+  #   pow:          power of the projection (4); nflen: 2*nflen+1 bins averaged (2)
+  #   power:        weight = DOP**power (1 = DOP; larger = harder filter)
+  #   dop_min:      weight 0 where DOP < dop_min (0 = off)
+  #   zdeg, wdeg:   angular filters of the rayleigh mode [deg] (>= 90 off)
+  #   inverse:      local = time-local inverse (default) | stockwell
+  #   taper:        fraction of the band tapered at each edge (0.1)
+
+#  process_5:
+#    name: 'dop_filter'
+#    fmin: 0.05
+#    fmax: 1.0
+#    mode: 'elliptical'
+#    nfreq: 40
+#    flog: True
+#    cycle: 3.0
+#    wlen: 7
+#    power: 2.0
+#    dop_min: 0.0
 
   # ===========================================================================
   # C. OPERATIONS AGAINST A REFERENCE TRACE (n traces in -> n traces out)

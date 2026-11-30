@@ -81,7 +81,7 @@ plotting:
   # Load the picks of pick_output_file automatically when the figure opens.
   # default: false
   auto_load_pick_file: false
-    
+
   # Multi-event pick files: a new pick goes to the event whose picks span
   # [first pick - tolerance, last pick + tolerance] (seconds). Outside every event
   # it stays without event. When picking with 'e' or double-click you can choose
