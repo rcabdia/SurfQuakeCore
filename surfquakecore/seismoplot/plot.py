@@ -33,7 +33,7 @@ from surfquakecore.seismoplot.fast_plot import FastLine
 from surfquakecore.seismoplot.plot_command_prompt import PlotCommandPrompt
 from surfquakecore.seismoplot.spanselector import ExtendSpanSelector
 from surfquakecore.utils.obspy_utils import MseedUtil
-from matplotlib.backend_bases import MouseButton
+from matplotlib.backend_bases import MouseButton, key_press_handler
 PSEUDO_MODES = ("music", "ev")
 
 
@@ -144,6 +144,8 @@ class PlotProj:
         self.axs = None
         self.pick_type = "P"
         self.prompt_active = False
+        self._prompt_open = False  # True while the command prompt runs: seismogram window locked
+        self._lock_state = None  # what _lock_window changed, restored by _unlock_window
         self.utc_start = None
         self.utc_end = None
         self._last_click_info = None  # stores (ax, xdata) after 'e' press
@@ -560,14 +562,16 @@ class PlotProj:
             print("[INFO] Type 'help' to see command line options or 'p' return to picking mode")
 
             while True:
-                prompt = PlotCommandPrompt(self)
-                result = prompt.run()
+                result = self._run_prompt()
                 if result == "p":
                     self.enable_command_prompt = False
                     self._register_span_selector()
                     plt.show(block=True)
                     break
                 elif result == "exit":
+                    break
+                elif result == "replot":  # processing command: redraw (and reopen the prompt)
+                    self.plot(page=self.current_page)
                     break
         else:
             self._register_span_selector()
@@ -710,11 +714,12 @@ class PlotProj:
             print(" Command Line Interface Activated")
             print("=" * 55)
             print("[INFO] Type 'help' to see command line options or 'p' return to picking mode")
-            prompt = PlotCommandPrompt(self)
-            result = prompt.run()
+            result = self._run_prompt()
             if result == "p":
                 self.enable_command_prompt = False
                 plt.show(block=True)
+            elif result == "replot":
+                self.plot(page=self.current_page)
         else:
             plt.show(block=True)
 
@@ -774,8 +779,129 @@ class PlotProj:
 
         plt.show(block=True)
 
+    # ==================================================================
+    #  LOCK THE SEISMOGRAM WINDOW WHILE THE COMMAND PROMPT IS RUNNING
+    # ==================================================================
+    def _run_prompt(self):
+        """
+        Run the command prompt with the seismogram window locked: keys (also
+        Matplotlib's own, e.g. 'q' close, 's' save), double-click picks and
+        right-click selections are ignored until the prompt returns, so a second
+        prompt can never be opened by accident (e.g. pressing 'v' again).
+        Zoom/pan with the toolbar buttons and the crosshair still work.
+        """
+        if self._prompt_open:  # never two prompts at once
+            return "next"
+        self._lock_window()
+        try:
+            return PlotCommandPrompt(self).run()
+        finally:
+            self._unlock_window()
+
+    def _lock_window(self):
+        self._prompt_open = True
+        self._lock_notice_shown = False
+        fig = self.fig
+        state = {"fig": fig}
+        self._lock_state = state
+        if fig is None:
+            return
+        canvas = fig.canvas
+
+        # Matplotlib default keys (q = close, s = save, f = fullscreen, p/o = pan/zoom...)
+        manager = getattr(canvas, "manager", None)
+        hid = getattr(manager, "key_press_handler_id", None)
+        if hid is not None:
+            canvas.mpl_disconnect(hid)
+            manager.key_press_handler_id = None
+            state["manager"] = manager
+
+        # right-click time-window selection
+        selector = getattr(self, "_span_selector", None)
+        if selector is not None:
+            try:
+                state["selector_active"] = selector.get_active()
+                selector.set_active(False)
+            except Exception:
+                pass
+
+        # visual cue: warning label, red frame and window title
+        state["banner"] = fig.text(
+            0.5, 0.995,
+            "⚠  PLOT LOCKED: command prompt active in the terminal. "
+            "Type your commands there ('p' to return to picking mode)",
+            ha="center", va="top", fontsize=9, fontweight="bold", color="white", zorder=100,
+            bbox=dict(boxstyle="round,pad=0.35", fc="firebrick", ec="none", alpha=0.9))
+        state["edge"] = (fig.patch.get_edgecolor(), fig.patch.get_linewidth())
+        fig.patch.set_edgecolor("firebrick")
+        fig.patch.set_linewidth(6)
+        if manager is not None:
+            try:
+                state["title"] = manager.get_window_title()
+                manager.set_window_title(f"[LOCKED - command prompt active] {state['title']}")
+            except Exception:
+                pass
+        try:
+            canvas.draw_idle()
+            canvas.flush_events()
+        except Exception:
+            pass
+
+    def _unlock_window(self):
+        self._prompt_open = False
+        state, self._lock_state = self._lock_state, None
+        if not state or state.get("fig") is None:
+            return
+        fig = state["fig"]
+        if not plt.fignum_exists(fig.number):  # closed by the prompt (replot, cut, filter...)
+            return
+        canvas = fig.canvas
+
+        manager = state.get("manager")
+        if manager is not None and getattr(manager, "key_press_handler_id", None) is None:
+            manager.key_press_handler_id = canvas.mpl_connect("key_press_event", key_press_handler)
+
+        selector = getattr(self, "_span_selector", None)
+        if selector is not None and state.get("selector_active", True):
+            try:
+                selector.set_active(True)
+            except Exception:
+                pass
+
+        banner = state.get("banner")
+        if banner is not None:
+            try:
+                banner.remove()
+            except Exception:
+                pass
+
+        edgecolor, linewidth = state.get("edge", ("white", 0.0))
+        fig.patch.set_edgecolor(edgecolor)
+        fig.patch.set_linewidth(linewidth)
+        if manager is not None and "title" in state:
+            try:
+                manager.set_window_title(state["title"])
+            except Exception:
+                pass
+        try:
+            canvas.draw_idle()
+        except Exception:
+            pass
+
+    def _window_locked(self):
+        """True (and a one-time hint) when an event arrives while the prompt is running."""
+        if not self._prompt_open:
+            return False
+        if not getattr(self, "_lock_notice_shown", False):
+            self._lock_notice_shown = True
+            print("\n[INFO] The seismogram window is locked while the command prompt is active. "
+                  "Type 'p' to return to picking mode.\n>> ", end="", flush=True)
+        return True
+
     def _setup_pick_interaction(self):
         def filtered_doubleclick(event):
+            if self._window_locked():
+                return
             if event.button == MouseButton.RIGHT:
                 return  # allow SpanSelector to use right-click
             if event.dblclick and event.button == MouseButton.LEFT:
@@ -913,6 +1039,8 @@ class PlotProj:
 
     def _on_key_press(self, event):
         """Handle key presses for pick management and navigation."""
+        if self._window_locked():  # command prompt running: no keys, no second prompt
+            return
         key = event.key.lower() if event.key else ''
 
         # Generic exit flags
@@ -999,8 +1127,7 @@ class PlotProj:
             print(" Command Line Interface Activated")
             print("=" * 55)
             print("[INFO] Type 'help' to see command line options or 'p' return to picking mode")
-            prompt = PlotCommandPrompt(self)
-            result = prompt.run()
+            result = self._run_prompt()
             if result == "p":
                 self._register_span_selector()
                 plt.show(block=True)

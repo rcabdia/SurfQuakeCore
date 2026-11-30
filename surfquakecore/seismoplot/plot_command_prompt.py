@@ -2152,11 +2152,12 @@ class PlotCommandPrompt:
             print("[WARN] No traces were shifted.")
             return
 
-        # Replot from beginning
+        # Replot from beginning (done by the plot once the prompt returns)
         self.plot_proj.current_page = 0
         self.plot_proj.clear_plot()
-        self.plot_proj.plot(page=0)
         print(f"[INFO] Shifted {shifted_count} traces by phase '{phase_name}' and replotted.")
+        self.prompt_active = False
+        self._exit_code = "replot"
 
     def _cmd_pm(self, args):
         """
@@ -2310,7 +2311,6 @@ class PlotCommandPrompt:
             self.plot_proj.trace_list = list(cc_stream)
             self.plot_proj.current_page = 0
             self.plot_proj.clear_plot()
-            self.plot_proj.plot(page=0)
             print(f"[INFO] {label} complete. {len(cc_stream)} traces plotted.")
             self.prompt_active = False
             self._exit_code = "replot"  # ← señal nueva
