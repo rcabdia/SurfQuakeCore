@@ -2069,3 +2069,186 @@ class AFTANWavelet:
 
 
 
+
+
+# ---------------------------------------------------------------------------
+# S-transform (Stockwell) — port of st_4ward / clogc from DOP-E (M. Schimmel)
+# ---------------------------------------------------------------------------
+# Convention (A&R, as the Fortran `clogc`):
+#     forward  X[k] = dt * sum_n x[n] exp(+i 2 pi k n / N)
+#     inverse  x[n] = 1/(N dt) * sum_k X[k] exp(-i 2 pi k n / N)
+# The S-transform column of bin k (f = k / (N dt)) is
+#     S_k(n) = 1/(N dt) * sum_m X[m+k] G_k(m) exp(-i 2 pi m n / N)
+#     G_k(m) = exp(-2 pi^2 (cycle/2)^2 m^2 / k^2)        (+ the wrapped term)
+# which in time is a unit-area Gaussian window centred at n with
+# sigma_t = (cycle/2) / f, i.e. `cycle` periods inside its 2-sigma width.
+# The phase is absolute (referenced to t = 0), as in Stockwell et al. (1996).
+#
+# The convention matters for polarization: conjugating every component flips
+# the sense of rotation (prograde <-> retrograde) and therefore the azimuth.
+
+def stransform_nfft(nsamp: int) -> int:
+    """FFT length used by DOP-E: smallest power of two >= nsamp (minimum 2)."""
+    nfft = 2
+    while nsamp > nfft:
+        nfft *= 2
+    return nfft
+
+
+def st_spectrum(data: np.ndarray, dt: float, nfft: Optional[int] = None) -> np.ndarray:
+    """A&R forward spectrum (dt * sum x e^{+i2pi kn/N}) of data (..., nsamp), zero-padded to nfft."""
+    data = np.asarray(data, dtype=float)
+    nsamp = data.shape[-1]
+    nfft = stransform_nfft(nsamp) if nfft is None else int(nfft)
+    x = np.zeros(data.shape[:-1] + (nfft,))
+    x[..., :nsamp] = data
+    return dt * nfft * np.fft.ifft(x, axis=-1)
+
+
+def _st_gaussian(k: int, nfft: int, cycle: float) -> np.ndarray:
+    """Frequency-domain Gaussian G_k(m), m = 0..nfft-1, with its wrapped part (st_4ward)."""
+    pp = 2.0 * math.pi ** 2 * (cycle / 2.0) ** 2
+    m = np.arange(nfft, dtype=float)
+    argp = -pp * m ** 2 / float(k) ** 2
+    argn = -pp * (nfft - m) ** 2 / float(k) ** 2
+    return np.where((argp > -25.0) | (argn > -25.0), np.exp(argp) + np.exp(argn), 0.0)
+
+
+def stransform(data: np.ndarray, dt: float, cycle: float = 3.0, ks=None,
+               nfft: Optional[int] = None, spectrum: Optional[np.ndarray] = None,
+               full: bool = False) -> dict:
+    """
+    S-transform columns (port of DOP-E `st_4ward`), computed in the Fourier domain.
+
+    Parameters
+    ----------
+    data     : (..., nsamp) real array — e.g. one trace, or (3, nsamp) for Z, N, E.
+    dt       : sample interval [s].
+    cycle    : periods inside the 2-sigma width of the Gaussian window (DOP-E default 3).
+    ks       : iterable of frequency bins k (f = k / (nfft*dt)). Default: 1 .. nfft/2-1.
+    nfft     : FFT length. Default: next power of two (as DOP-E).
+    spectrum : the output of st_spectrum(data, dt, nfft) if already computed
+               (avoids repeating the forward FFT when columns are asked in blocks).
+    full     : return the nfft samples of each column instead of the first nsamp.
+
+    Returns
+    -------
+    dict  k -> complex array (..., nsamp)   (k = 0 is zero: zero-mean data assumed)
+    """
+    data = np.asarray(data, dtype=float)
+    nsamp = data.shape[-1]
+    nfft = stransform_nfft(nsamp) if nfft is None else int(nfft)
+    X = st_spectrum(data, dt, nfft) if spectrum is None else spectrum
+    if ks is None:
+        ks = range(1, nfft // 2)
+    nout = nfft if full else nsamp
+    idx = np.arange(nfft)
+    out = {}
+    for k in ks:
+        k = int(k)
+        if k == 0:
+            out[0] = np.zeros(data.shape[:-1] + (nout,), complex)
+            continue
+        cdum = X[..., (idx + k) % nfft] * _st_gaussian(k, nfft, cycle)
+        out[k] = (np.fft.fft(cdum, axis=-1) / (nfft * dt))[..., :nout]
+    return out
+
+
+def istransform(columns: dict, dt: float, cycle: float, nfft: int, nsamp: int,
+                method: str = "local", correct: bool = True) -> np.ndarray:
+    """
+    Inverse S-transform from (possibly weighted) columns of positive bins k.
+    Only the bins present in `columns` contribute (band-limited reconstruction).
+
+    method
+    ------
+    'local'     time-local inverse (Schimmel & Gallart, 2005):
+                    x(n) = 2 Re sum_k S_k(n) exp(-i 2 pi k n / N) / D_k
+                with D_k = k / (sqrt(2 pi) cycle/2) (the window value at its centre).
+                A time-frequency weight w(n, k) acts at time n only -> preferred for
+                polarization / DOP filters. With correct=True the small bias of the
+                approximation (the sum of the Gaussians is not exactly flat) is removed
+                with a zero-phase correction inside the band of the given columns.
+    'stockwell' time-integration inverse (Stockwell et al., 1996):
+                    X[k] = dt * sum_n S_k(n) ,   x = inverse FFT(X)
+                Exact for unit weights; a weight at n leaks to the whole window.
+                Columns must have been computed with full=True (nfft samples).
+
+    Returns
+    -------
+    (..., nsamp) real array
+    """
+    if not columns:
+        raise ValueError("istransform: no columns given")
+    ks = sorted(k for k in columns if k > 0)
+    shape = next(iter(columns.values())).shape[:-1]
+
+    if method == "local":
+        n = np.arange(nsamp)
+        acc = np.zeros(shape + (nsamp,), complex)
+        for k in ks:
+            dk = k / (math.sqrt(2.0 * math.pi) * cycle / 2.0)
+            acc += columns[k][..., :nsamp] * np.exp(-2j * math.pi * k * n / nfft) / dk
+        x = 2.0 * acc.real
+        return st_local_correction(x, ks, cycle, nfft, nsamp) if correct else x
+
+    if method == "stockwell":
+        X = np.zeros(shape + (nfft,), complex)
+        for k in ks:
+            col = columns[k]
+            if col.shape[-1] != nfft:
+                raise ValueError("istransform 'stockwell' needs full columns (stransform(..., full=True))")
+            X[..., k] = dt * col.sum(-1)
+            X[..., nfft - k] = np.conj(X[..., k])
+        x = np.fft.fft(X, axis=-1).real / (nfft * dt)      # A&R inverse (sign -1)
+        return x[..., :nsamp]
+
+    raise ValueError("istransform: method must be 'local' or 'stockwell'")
+
+
+def st_local_correction(x: np.ndarray, ks, cycle: float, nfft: int, nsamp: int) -> np.ndarray:
+    """
+    The time-local inverse S-transform is exactly a zero-phase filter with response
+        R[j] = sum_k G_k(j - k) / D_k
+    (~1 inside the band, ~1 % off for cycle = 3). Divide it out inside the band
+    [min(ks), max(ks)]; outside, the response is left as it is (no amplification).
+    Use it once on the sum of several blocks of columns (istransform(..., correct=False)).
+    """
+    ks = sorted(int(k) for k in ks if k > 0)
+    j = np.arange(nfft // 2 + 1, dtype=float)
+    pp = 2.0 * math.pi ** 2 * (cycle / 2.0) ** 2
+    R = np.zeros(nfft // 2 + 1)
+    for k in ks:
+        R += np.exp(-pp * (j - k) ** 2 / float(k) ** 2) * (math.sqrt(2.0 * math.pi) * cycle / 2.0) / k
+    band = slice(ks[0], ks[-1] + 1)
+    X = np.fft.rfft(x, n=nfft, axis=-1)
+    X[..., band] /= R[band]
+    return np.fft.irfft(X, n=nfft, axis=-1)[..., :nsamp]
+
+
+def gauss_dft_spectra(data: np.ndarray, dt: float, stdwidth: float, freqs,
+                      truncat: float = 0.1, mocyc: float = 0.0) -> np.ndarray:
+    """
+    Fixed-width Gaussian window + single-frequency DFT (port of DOP-E `window2` + `dftc`,
+    branch nocyc/mocyc). The phase of each DFT is referenced to the first sample of its
+    (possibly clipped) window, exactly as in the Fortran.
+
+    data : (ncomp, nsamp).  stdwidth : sigma of the window [s].  freqs : [Hz]
+    returns (ncomp, nsamp, len(freqs)) complex
+    """
+    data = np.asarray(data, dtype=float)
+    nsamp = data.shape[-1]
+    rstd = stdwidth / dt
+    h = int(np.floor(math.sqrt(-2.0 * math.log(truncat)) * rstd + 0.5))
+    nmax = 2 * h + 1
+    freqs = np.asarray(freqs, float)
+    E = np.exp(-2j * math.pi * np.outer(freqs, np.arange(nmax)) * dt)     # (F, nmax)
+    out = np.zeros((data.shape[0], nsamp, len(freqs)), complex)
+    for ns in range(nsamp):
+        n1, n2 = max(0, ns - h), min(nsamp - 1, ns + h)
+        nl = n2 - n1 + 1
+        g = np.exp(-0.5 * ((np.arange(n1, n2 + 1) - ns) / rstd) ** 2)
+        y = data[:, n1:n2 + 1] * g
+        rnorm = float(nl) if nl >= mocyc else float(mocyc)
+        out[:, ns, :] = (y @ E[:, :nl].T) / rnorm
+    return out

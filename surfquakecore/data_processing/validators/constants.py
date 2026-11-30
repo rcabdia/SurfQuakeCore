@@ -11,7 +11,7 @@ ANALYSIS_KEYS = ['rmean', 'taper', 'normalize', 'differentiate', 'integrate', 'f
                  'cross_correlate', 'convolve', 'stack', 'synch', 'envelope', 'cut', 'cut_stream', 'concat', 'spectrum',
                  'spectrogram', 'cwt', 'entropy', 'snr', 'raw', 'beam', 'particle_motion', 'rename', 'kurtosis',
                  'algebra', 'flip', 'reverse', 'chop', 'wiener_smoothing', 'deconv', 'cross_spectrum', 'cwt_cf',
-                 'cepstrogram', 'cepstrum', 'rq']
+                 'cepstrogram', 'cepstrum', 'rq', 'dop_filter']
 
 RMEAN_METHODS = ['simple', 'linear', 'constant', 'demean', 'polynomial', 'spline']
 

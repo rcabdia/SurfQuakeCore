@@ -82,6 +82,10 @@ def _create_actions():
             name="trigg", run=_trigg,
             description="Detect events in continuous data (coincidence trigger STA/LTA or Kurtosis)."
         ),
+        "ellipticity": _CliActions(
+            name="ellipticity", run=_ellipticity,
+            description="Rayleigh-wave ellipticity (H/V) with DOP-E (degree of polarization)."
+        ),
         "locate": _CliActions(
             name="locate", run=_locate,
             description="Locate events using NonLinLoc."
@@ -245,7 +249,7 @@ def _command_groups():
         ],
         "Section 6: PPSD / Ambient Noise": [
             "ppsdDB", "ppsdPlot", "ant_create_dict",
-            "ant_process_matrix", "ant_cross_stack", "cwt_aftan",
+            "ant_process_matrix", "ant_cross_stack", "cwt_aftan", "ellipticity",
         ],
     }
 
@@ -456,6 +460,7 @@ def _make_config():
 
         real_config      -> Template to associate picks
         coin_config      -> Template for Coincidence Trigger
+        ellip_config     -> Template for Rayleigh-wave ellipticity (DOP-E)
         nll_config       -> Template for locate events
         sspec_config     -> Template for source parameters estimation (SourceSpec: Mw, Ml, Q...)
         mti_config       -> Template for Moment Tensor Inversion
@@ -469,7 +474,7 @@ def _make_config():
     available_configs = ["typical_config", "config_all", "stream_config", "spectral_config", "events",
                          "plotting_config", "script_template", "coin_config", "real_config", "nll_config", "mti_config",
                          "ch_functions", "script_air_1", "script_air_2", "script_air_3", "test_sign_config",
-                         "sspec_config"]
+                         "sspec_config", "ellip_config"]
 
     arg_parse.add_argument("-c", "--config_type", help="Config type name", type=str, required=True)
 
@@ -2456,6 +2461,102 @@ def _trigg():
 
     ct = CoincidenceTrigger(subprojects, config_file, picking_file, output_folder, parsed_args.plot)
     ct.optimized_project_processing()
+
+
+def _ellipticity():
+    from surfquakecore.polarization.ellipticity import Ellipticity
+    from surfquakecore.project.surf_project import SurfProject
+    from obspy import read_inventory
+
+    arg_parse = ArgumentParser(
+        prog=f"{__entry_point_name} ellipticity",
+        description="Rayleigh-wave ellipticity (H/V) from 3-component records with DOP-E",
+        formatter_class=RawDescriptionHelpFormatter,
+        epilog="""
+
+        Overview:
+        Python port of DOP-E v1.2 (M. Schimmel). For every 3-component station, the S-transform
+        of Z/N/E gives the polarization (semi-axes) of the dominant signal at every time and
+        frequency. Points with a high degree of elliptical polarization in the vertical plane
+        (DOP > dopm) are Rayleigh waves: their H/V ratio is measured and pooled over all
+        segments into one H/V curve per station (median and 16-84 percentiles).
+
+        Berbellini, A., Schimmel, M., Ferreira, A. M. G., & Morelli, A. (2018). Constraining S-wave
+        velocity using Rayleigh wave ellipticity from polarization analysis of seismic noise.
+        Geophysical Journal International, 216(3), 1817-1830.
+
+        Schimmel, M., & Gallart, J. (2004). Degree of polarization filter for frequency-dependent
+        signal enhancement through noise suppression. BSSA, 94(3), 1016-1035.
+
+        Usage Example:
+            surfquake make_config -c ellip_config -o ./configs
+            surfquake ellipticity -p ./project.pkl -c ./configs/ellip_config.ini -o ./ellip_out \\
+            -s "ARNO" -i ./metadata.xml
+
+        Output (per station NET.STA.LOC.BAND):
+            <id>_<start>.azi_dopm.asc   DOP-E file of every segment (same layout as the Fortran)
+            <id>.hv.txt                 freq, n, median H/V, p16, p84
+            <id>.hv.png                 H/V curve (if [Output] plot = True)
+
+        Key Arguments:
+            -p, --project_file        [REQUIRED] Path to a saved project file
+            -o, --output_folder       [REQUIRED] Directory for the results
+            -c, --config_file         [REQUIRED] Ellipticity configuration (.ini)
+            -i, --inventory           [OPTIONAL] StationXML: orient Z/1/2 (OBS) sensors to Z/N/E
+            -n, --net                 [OPTIONAL] Network code filter
+            -s, --station             [OPTIONAL] Station code filter
+            -ch, --channel            [OPTIONAL] Channel filter (keep the 3 components, e.g. "HH?")
+            --min_date                [OPTIONAL] Start date (YYYY-MM-DD HH:MM:SS)
+            --max_date                [OPTIONAL] End date   (YYYY-MM-DD HH:MM:SS)
+            --span_seconds            [OPTIONAL] Files read and merged at once (in seconds), DEFAULT 86400.
+                                      To analyse shorter windows set [Preprocess] segment_length
+        """)
+
+    arg_parse.add_argument("-p", "--project_file", required=True, help="Path to SurfProject .pkl")
+    arg_parse.add_argument("-o", "--output_folder", required=True, help="Folder for the results")
+    arg_parse.add_argument("-c", "--config_file", required=True, help="Ellipticity config (.ini)")
+    arg_parse.add_argument("-i", "--inventory", type=str, default=None,
+                           help="StationXML to orient the sensors to Z/N/E")
+    arg_parse.add_argument("--span_seconds", type=int, default=86400,
+                           help="Time span to split your dataset (in seconds), default 86400 s")
+    arg_parse.add_argument("-n", "--net", help="Network code filter", type=str)
+    arg_parse.add_argument("-s", "--station", help="Station code filter", type=str)
+    arg_parse.add_argument("-ch", "--channel", help="Channel code filter", type=str)
+    arg_parse.add_argument("--min_date", help="Start time filter: format 'YYYY-MM-DD HH:MM:SS'", type=str)
+    arg_parse.add_argument("--max_date", help="End time filter: format 'YYYY-MM-DD HH:MM:SS'", type=str)
+    parsed_args = arg_parse.parse_args()
+    print(parsed_args)
+
+    sp = SurfProject.load_project(make_abs(parsed_args.project_file))
+    filters = {}
+    if parsed_args.net:
+        filters["net"] = parsed_args.net
+    if parsed_args.station:
+        filters["station"] = parsed_args.station
+    if parsed_args.channel:
+        filters["channel"] = parsed_args.channel
+    if filters:
+        print(f"[INFO] Filtering project by: {filters}")
+        sp.filter_project_keys(**filters)
+
+    info = sp.get_project_basic_info()
+    diff = abs(parse_datetime(info["End"]) - parse_datetime(info["Start"]))
+    if diff.total_seconds() <= parsed_args.span_seconds and not (parsed_args.min_date or parsed_args.max_date):
+        sp.get_data_files()
+        subprojects = [sp]
+    else:
+        print(f"[INFO] Splitting into segments of {parsed_args.span_seconds} seconds")
+        subprojects = sp.split_by_time_spans(
+            span_seconds=parsed_args.span_seconds,
+            min_date=parsed_args.min_date,
+            max_date=parsed_args.max_date,
+            file_selection_mode="overlap_threshold",
+            verbose=True)
+
+    inventory = read_inventory(make_abs(parsed_args.inventory)) if parsed_args.inventory else None
+    ell = Ellipticity(subprojects, make_abs(parsed_args.config_file), make_abs(parsed_args.output_folder),
+                      inventory=inventory)
+    ell.run()
 
 
 def _specplot():

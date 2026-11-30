@@ -350,7 +350,7 @@ class StreamProcessing:
     STREAM_METHODS = {"stack", "cross_correlate", "convolve", "rotate", "shift", "synch", "concat", "beam",
                       "particle_motion",
                       "kurtosis", "cut_stream", "algebra", "chop", "deconv", "cross_spectrum", "cwt_cf", "snr",
-                      "entropy", "envelope", "normalize"}
+                      "entropy", "envelope", "normalize", "dop_filter"}
 
     def __init__(self, stream: Stream, config: list, inventory: Optional[Inventory] = None, **kwargs):
         self.stream = stream
@@ -413,6 +413,8 @@ class StreamProcessing:
                     self.apply_entropy(step)
                 elif method_name == "envelope":
                     self.apply_envelope(step)
+                elif method_name == "dop_filter":
+                    self.stream = self.apply_dop_filter(step)
                 elif method_name == "normalize":
                     # only the global case is a stream step; per-trace normalize runs in run_analysis
                     if step.get("global_max", False):
@@ -924,6 +926,36 @@ class StreamProcessing:
                                              tolerance=step_config.get("tolerance", 0.0),
                                              p=step_config.get("p", 3.0),
                                              final_norm=step_config.get("final_norm", False))
+
+    def apply_dop_filter(self, step_config):
+        """
+        Degree-Of-Polarization filter of every 3-component sensor (Schimmel & Gallart, 2004).
+        The S-transform of Z/N/E is weighted by DOP**power and inverted. With an inventory,
+        Z/1/2 sensors are oriented to Z/N/E first (use_inventory, default True).
+        """
+        from surfquakecore.polarization.dop_filter import dop_filter_stream
+
+        inventory = self.inventory if step_config.get("use_inventory", True) else None
+        return dop_filter_stream(self.stream, step_config["fmin"], step_config["fmax"],
+                                 inventory=inventory,
+                                 nfreq=step_config.get("nfreq", 50),
+                                 flog=step_config.get("flog", False),
+                                 cycle=step_config.get("cycle", 3.0),
+                                 wlen=step_config.get("wlen", 7),
+                                 wlenf=step_config.get("wlenf", 0.0),
+                                 pw=step_config.get("pow", 4.0),
+                                 nflen=step_config.get("nflen", 2),
+                                 ave=step_config.get("ave", False),
+                                 mode=step_config.get("mode", "elliptical"),
+                                 ell=step_config.get("ell", 1.0),
+                                 zdeg=step_config.get("zdeg", 15.0),
+                                 wdeg=step_config.get("wdeg", 15.0),
+                                 BB=step_config.get("BB", 10.0),
+                                 power=step_config.get("power", 1.0),
+                                 dop_min=step_config.get("dop_min", 0.0),
+                                 inverse=step_config.get("inverse", "local"),
+                                 taper=step_config.get("taper", 0.1),
+                                 keep_others=step_config.get("keep_others", True))
 
     def apply_snr(self, step_config):
 
