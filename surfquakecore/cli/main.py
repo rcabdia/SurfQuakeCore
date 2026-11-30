@@ -949,10 +949,21 @@ def _focmec():
         -d, --hyp_folder        [REQUIRED] Path to folder containing hyp files
         -o, --output_folder     [REQUIRED] Path to the output folder
         -a, --accepted          [OPTIONAL] Number of accepted wrong polarities (float, default 1.0)
-        -m, --max_solutions     [OPTIONAL] FOCMEC stops after this many acceptable solutions (int, default 1000)
-        
+        -m, --max_solutions     [OPTIONAL] FOCMEC stops after this many acceptable solutions (int, default 1000).
+                                If it is reached the search is not complete (a warning is printed)
+
+        Output:
+        For every event, the FOCMEC files (*.lst, *.out, *.inp, *.txt) named by origin time, and
+        focmec_catalog.txt with one line per event (preferred solution = the most central of the
+        minimum-misfit solutions):
+            date_id;latitude;longitude;depth_km;plane_1_strike;plane_1_dip;plane_1_slip_rake;
+            plane_2_...;P_axis_...;T_axis_...;misfit;number_of_polarities;azimuthal_gap;number_of_solutions;
+            number_of_best_solutions;axes_spread
+        This file can be used as the focal mechanisms file of 'surfquake source' (-f).
+
         Example usage:
         > surfquake focmec -d ./folder_hyp_path -a 1.0 -o ./output_folder
+        > surfquake focmec -d ./folder_hyp_path -a 1.0 -m 20000 -o ./output_folder
 
         """
     )
@@ -962,34 +973,45 @@ def _focmec():
                         type=str)
     parser.add_argument("-a", "--accepted", required=False, help="Number of accepted wrong polarities",
                         type=float, default=1.0)
-    parser.add_argument("-m", "--max_solutions", required=False, help="Number of accepted wrong polarities",
-                        type=int, default=1000)
+    parser.add_argument("-m", "--max_solutions", required=False,
+                        help="Maximum number of acceptable solutions of FOCMEC", type=int, default=1000)
     parser.add_argument("-o", "--output_folder", required=True, help="output folder", type=str)
 
     args = parser.parse_args()
-    max_solutions = args.max_solutions
     hyp_folder = make_abs(args.hyp_folder)
     output_folder = make_abs(args.output_folder)
     files_list = FirstPolarity.find_hyp_files(hyp_folder)
-    if len(files_list) > 0:
-        # Reset the output case of exist
-        OSutils.delete_folder_contents(output_folder)
-        for file in files_list:
-            try:
-                header = FirstPolarity.set_head(file)
-                if file is not None:
-                    file_input = FirstPolarity().create_input(file, header)
 
-                    if FirstPolarity.check_no_empty(file_input):
-
-                        FirstPolarity().run_focmec(input_focmec_path=file_input,
-                                                   num_wrong_polarities=args.accepted, new_output_path=output_folder,
-                                                   max_solutions= max_solutions)
-            except Exception as e:
-                print(f"Error processing file {file}: {e}")
-                traceback.print_exc()
-    else:
+    if len(files_list) == 0:
         print("No files *hyp to compute focmec")
+        return
+
+    # Reset the output case of exist
+    OSutils.delete_folder_contents(output_folder)
+    lst_files = []
+    for file in files_list:
+        try:
+            header = FirstPolarity.set_head(file)
+            if file is not None:
+                file_input = FirstPolarity().create_input(file, header)
+
+                if FirstPolarity.check_no_empty(file_input):
+                    moved = FirstPolarity().run_focmec(input_focmec_path=file_input,
+                                                       num_wrong_polarities=args.accepted,
+                                                       new_output_path=output_folder,
+                                                       max_solutions=args.max_solutions)
+                    lst_files.append(str(moved["lst"]))
+        except Exception as e:
+            print(f"Error processing file {file}: {e}")
+            traceback.print_exc()
+
+    # One line per event with the preferred solution (input of 'surfquake source -f')
+    if lst_files:
+        catalog = FirstPolarity().write_catalog(lst_files, os.path.join(output_folder, "focmec_catalog.txt"))
+        print(catalog[["date_id", "plane_1_strike", "plane_1_dip", "plane_1_slip_rake",
+                       "number_of_polarities", "axes_spread"]].to_string(index=False))
+    else:
+        print("No event with polarities: focmec_catalog.txt not written")
 
 
 def _plotmec():

@@ -7,7 +7,8 @@ import tensorflow as tf
 from datetime import datetime, timedelta
 from surfquakecore.project.surf_project import SurfProject
 from surfquakecore.utils.obspy_utils import ObspyUtil
-
+SAMPLING_RATE = 100.0   # PolarCAP was trained with data at 100 Hz (like PhaseNet)
+WINDOW_SAMPLES = 64     # PolarCAP input: 64 samples (0.64 s at 100 Hz) centred on the pick
 
 # def init_worker():
 #     """Initialize TensorFlow settings for each worker process."""
@@ -148,7 +149,9 @@ class Polarity:
         Predict the polarity of the P picks of the vertical traces in filtered_files.
         All the picks of one trace are sent to PolarCAP in a single batch.
         """
-        half = 32  # PolarCAP input: 64 samples at 100 Hz (0.64 s) centred on the pick
+        # samples on each side of the pick #
+        # PolarCAP input: 64 samples at 100 Hz (0.64 s) centred on the pick
+        half = WINDOW_SAMPLES // 2
         labels = ['Negative', 'Positive']
 
         for file in filtered_files:
@@ -170,8 +173,10 @@ class Polarity:
         if tr is None:
             print(f"[WARNING] Too many gaps, skipped: {file}")
             return
-        if tr.stats.sampling_rate != 100:
-            tr.resample(100)
+
+        # PolarCAP works at 100 Hz: resample the data if it has another sampling rate
+        if tr.stats.sampling_rate != SAMPLING_RATE:
+            tr.resample(SAMPLING_RATE)
 
         filtered_picks, items = self._filter_trace_by_picks(tr)
         if not filtered_picks:

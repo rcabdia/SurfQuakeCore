@@ -291,7 +291,9 @@ class FirstPolarity:
         with open(focmec_lst, "r", errors="replace") as f:
             if "Reached chosen maximum" in f.read():
                 print(f"[WARNING] FOCMEC reached the maximum of {max_solutions} solutions: the search is not "
-                      f"complete. Increase the maximum number of solutions (-s) or reduce the allowed errors (-a).")
+                      f"complete. Increase the maximum number of solutions (-m, --max_solutions) "
+                      f"or reduce the allowed errors (-a).")
+
 
         try:
             output_ref = FirstPolarity.extract_name(str(focmec_lst))
