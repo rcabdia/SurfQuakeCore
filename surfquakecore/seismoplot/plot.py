@@ -87,6 +87,10 @@ class PlotProj:
             Dictionary of plotting preferences.
         """
         self.available_modes = ["standard", "overlay", "record"]
+        self._pick_archive = []  # picks of traces removed from trace_list (see trace_list setter)
+        self._pick_layout = None  # column layout / event separators of the imported pick file
+        self._event_color_n = 0  # next event colour
+        self._pick_order = {}  # pick key -> row number in the imported file (kept when writing)
         self.trace_list = list(stream)
         self.inventory = kwargs.pop("inventory", None)
         self.__selector = {}  # Use single underscore to avoid name mangling
@@ -348,6 +352,97 @@ class PlotProj:
             print(f"{key:<15} | {desc}")
 
         print("=" * 55 + "\n")
+    # ==================================================================
+    #  PICKS NEVER GET LOST WHEN THE TRACE LIST CHANGES
+    # ==================================================================
+    @property
+    def trace_list(self):
+        return self._trace_list
+
+    @trace_list.setter
+    def trace_list(self, traces):
+        """
+        Every replacement of the trace list (cut, rotate, concat, b2f...) goes through
+        here. Picks of traces that are not in the new list are kept in an archive
+        (with their event) and written to the pick file anyway; when a trace of that
+        station comes back (e.g. 'b2f'), its picks are attached to it again.
+        """
+        old = getattr(self, "_trace_list", None)
+        self._trace_list = list(traces) if traces is not None else []
+        if old:
+            self._sync_pick_archive(old, self._trace_list)
+
+    @staticmethod
+    def _pick_key(station, entry):
+        """Identity of a pick independent of the trace that holds it."""
+        return (station, str(entry.get("phase", "?")).upper(), round(float(entry.get("time", 0.0)), 3))
+
+    def _live_pick_keys(self, traces=None):
+        keys = set()
+        for tr in (self._trace_list if traces is None else traces):
+            for entry in getattr(tr.stats, "picks", []) or []:
+                if entry.get("time") is not None:
+                    keys.add(self._pick_key(tr.stats.station, entry))
+        return keys
+
+    def _sync_pick_archive(self, old, new):
+        archive = getattr(self, "_pick_archive", None)
+        if archive is None:
+            archive = self._pick_archive = []
+        live = self._live_pick_keys(new)
+        archived = {self._pick_key(a["station"], a["entry"]) for a in archive}
+
+        # 1) picks that are not in the new list -> archive
+        n_new, newly = 0, set()
+        for tr in old:
+            for entry in getattr(tr.stats, "picks", []) or []:
+                if entry.get("time") is None:
+                    continue
+                key = self._pick_key(tr.stats.station, entry)
+                if key in live or key in archived:
+                    continue
+                archive.append({"id": tr.id, "station": tr.stats.station,
+                                "channel": tr.stats.channel, "entry": dict(entry)})
+                archived.add(key)
+                newly.add(key)
+                n_new += 1
+
+        # 2) archived picks whose trace (or station) is back -> attach again
+        by_id = {tr.id: tr for tr in new}
+        keep, n_back = [], 0
+        for a in archive:
+            key = self._pick_key(a["station"], a["entry"])
+            if key in live:
+                continue  # already on a trace: nothing to keep
+            target = by_id.get(a["id"])
+            if target is not None and not (target.stats.starttime - 1.0 <= UTCDateTime(a["entry"]["time"])
+                                           <= target.stats.endtime + 1.0):
+                target = None  # the trace is back but not this time window (e.g. cut)
+            if target is None and not any(tr.stats.station == a["station"] and tr.stats.channel == a["channel"]
+                                          for tr in new):
+                # channel renamed (rotate) or merged: same station, component chosen by phase
+                target = self._match_trace(a["station"], a["channel"], a["entry"].get("phase", "?"),
+                                           traces=new, fallback=False, time=a["entry"]["time"])
+            if target is None:
+                keep.append(a)
+                continue
+            if not hasattr(target.stats, "picks"):
+                target.stats.picks = []
+            target.stats.picks.append(dict(a["entry"]))
+            live.add(key)
+            if key in newly:  # moved from one trace to another in this same change
+                n_new -= 1
+            else:
+                n_back += 1
+        self._pick_archive = keep
+        if n_new or n_back:
+            msg = []
+            if n_new:
+                msg.append(f"{n_new} pick(s) of traces no longer shown kept aside (still saved in the pick file)")
+            if n_back:
+                msg.append(f"{n_back} pick(s) attached again to their traces")
+            print("[INFO] " + "; ".join(msg) + ".")
+
     def _set_output_target(self, path: str, fmt: str):
         self.plot_config["pick_output_file"] = path
         self.plot_config["pick_output_format"] = fmt  # "NLLOC_OBS" or "ISP_TABLE"
@@ -916,6 +1011,68 @@ class PlotProj:
         self._restore_state()
 
 
+    def _ask_pick(self, trace, pick_time):
+        """
+        Ask phase, polarity and (when events are loaded) the event of a new pick.
+        Answers: 'P', 'P,U', 'S,D,2' (event #2 of the summary), 'P,U,0' (no event).
+        Without event number the pick goes to the event it falls in (automatic).
+        """
+        hint = "'P,U' or 'Sg'"
+        if self.events:
+            hint += f"; add ',N' to put it in event N (1-{len(self.events)}), ',0' for none"
+        plt.pause(0.01)
+        try:
+            answer = input(f"Enter pick type and polarity for {trace.id} at "
+                           f"{pick_time.strftime('%H:%M:%S')} (e.g., {hint}): ").strip()
+        except Exception:
+            answer = ""
+        parts = [x.strip() for x in answer.split(",")]
+        phase = parts[0] if parts and parts[0] else "?"
+        polarity = parts[1].upper() if len(parts) > 1 and parts[1] else "?"
+        choice = None
+        if len(parts) > 2 and parts[2]:
+            txt = parts[2].upper().lstrip("E#")
+            if txt.isdigit():
+                choice = int(txt)
+            else:
+                print(f"[WARNING] Event '{parts[2]}' not understood, the event is chosen automatically.")
+        if polarity not in ['U', 'D', '?']:
+            print("[WARNING] Polarity not recognized. Defaulting to '?'.")
+            polarity = '?'
+        return phase, polarity, choice
+
+    def _assign_event(self, trace, entry, choice=None):
+        """
+        Put a new pick in an event (entry['event']).
+        choice: event number of the summary (1..N), 0 = no event, None = automatic:
+        the event whose pick window [first - tol, last + tol] contains the pick
+        (nearest event time if several). tol = plot_config['event_pick_tolerance'] (s).
+        """
+        if not self.events:
+            return
+        t = UTCDateTime(entry["time"])
+        ev = None
+        if choice is not None:
+            if choice == 0:
+                print("[INFO] Pick not assigned to any event (as requested).")
+                return
+            if 1 <= choice <= len(self.events):
+                ev = self.events[choice - 1]
+            else:
+                print(f"[WARNING] There is no event {choice} (1-{len(self.events)}), chosen automatically.")
+        if ev is None:
+            tol = float(self.plot_config.get("event_pick_tolerance", 30.0))
+            near = [e for e in self.events if e["first"] - tol <= t <= e["last"] + tol]
+            if near:
+                ev = min(near, key=lambda e: abs(t - e["time"]))
+        if ev is None:
+            print("[INFO] The pick is outside every event window: not assigned to any event "
+                  "(answer 'phase,polarity,N' to force event N).")
+            return
+        entry["event"] = ev["label"]
+        self._pick_event[(trace.id, round(entry["time"], 3))] = self.events.index(ev)
+        print(f"[INFO] Pick assigned to {ev['label']}.")
+
     def _on_doubleclick(self, event):
 
         """Handle double-clicks to place picks."""
@@ -932,25 +1089,13 @@ class PlotProj:
         except StopIteration:
             print("[WARNING] Clicked axis not found.")
             return
-        trace = self.trace_list[tr_idx]
+        try:
+            trace = self.displayed_traces[tr_idx]  # the trace shown in this subplot (page / sort order)
+        except Exception:
+            trace = self.trace_list[tr_idx]
         pick_time = mdt.num2date(event.xdata).replace(tzinfo=None)
 
-        # Ask for pick type (optional input)
-        plt.pause(0.01)
-        try:
-            raw_input = input(
-                f"Enter pick type and polarity for {trace.id} at {pick_time.strftime('%H:%M:%S')} (e.g., 'P,U' or 'Sg'): ").strip()
-            if ',' in raw_input:
-                phase, polarity = [s.strip() or '?' for s in raw_input.split(",", maxsplit=1)]
-            else:
-                phase = raw_input if raw_input else "?"
-                polarity = "?"
-        except Exception:
-            phase, polarity = "?", "?"
-
-        if polarity not in ['U', 'D', '?']:
-            print("[WARNING] Polarity not recognized. Defaulting to '?'.")
-            polarity = '?'
+        phase, polarity, event_choice = self._ask_pick(trace, pick_time)
 
         # Calculate relative time and amplitude
         rel_time = (pick_time - trace.stats.starttime.datetime).total_seconds()
@@ -963,6 +1108,7 @@ class PlotProj:
             "amplitude": amplitude,
             "polarity": polarity
         }
+        self._assign_event(trace, pick_entry, event_choice)
 
         if not hasattr(trace.stats, "picks"):
             trace.stats.picks = []
@@ -1190,24 +1336,8 @@ class PlotProj:
 
             pick_time = mdt.num2date(event.xdata).replace(tzinfo=None)
 
-            # Ask for pick type and polarity
-            plt.pause(0.01)
-            try:
-                raw_input_str = input(
-                    f"Enter pick type and polarity for {trace.id} at "
-                    f"{pick_time.strftime('%H:%M:%S')} (e.g., 'P,U' or 'Sg'): "
-                ).strip()
-                if ',' in raw_input_str:
-                    phase, polarity = [s.strip() or '?' for s in raw_input_str.split(",", maxsplit=1)]
-                else:
-                    phase = raw_input_str if raw_input_str else "?"
-                    polarity = "?"
-            except Exception:
-                phase, polarity = "?", "?"
-
-            if polarity not in ['U', 'D', '?']:
-                print("[WARNING] Polarity not recognized. Defaulting to '?'.")
-                polarity = '?'
+            # Ask for pick type, polarity and event
+            phase, polarity, event_choice = self._ask_pick(trace, pick_time)
 
             # Calculate relative time and amplitude at the cursor
             rel_time = (pick_time - trace.stats.starttime.datetime).total_seconds()
@@ -1220,6 +1350,7 @@ class PlotProj:
                 "amplitude": amplitude,
                 "polarity": polarity
             }
+            self._assign_event(trace, pick_entry, event_choice)
             if not hasattr(trace.stats, "picks"):
                 trace.stats.picks = []
             trace.stats.picks.append(pick_entry)
@@ -1296,6 +1427,7 @@ class PlotProj:
                 "amplitude": amplitude,
                 "polarity": polarity
             }
+            self._assign_event(trace, pick_entry)  # event chosen by time
 
             if not hasattr(trace.stats, "picks"):
                 trace.stats.picks = []
@@ -1419,6 +1551,8 @@ class PlotProj:
         # Imported events go with the picks
         self.events = []
         self._pick_event = {}
+        self._pick_archive = []
+        self._pick_order = {}
         self._remove_event_artists()
 
         self.current_pick = None
@@ -2464,13 +2598,20 @@ class PlotProj:
             self.picks.pop(trace_id, None)
 
         # 2) Remove from trace.stats.picks (persistent in headers)
+        ts = UTCDateTime(pick_time).timestamp
+        removed = []
         for tr in self.trace_list:
             if tr.id == trace_id and hasattr(tr.stats, "picks"):
-                # stored as timestamp in your code
-                ts = UTCDateTime(pick_time).timestamp
-                tr.stats.picks = [p for p in tr.stats.picks if p.get("time") != ts]
+                removed += [(tr.stats.station, p) for p in tr.stats.picks
+                            if abs(p.get("time", -1e12) - ts) < 1e-3]
+                tr.stats.picks = [p for p in tr.stats.picks if abs(p.get("time", -1e12) - ts) >= 1e-3]
                 if not tr.stats.picks:
                     del tr.stats.picks
+        # the same pick kept aside for a trace no longer shown (would come back on saving)
+        gone = {self._pick_key(sta, p) for sta, p in removed}
+        self._pick_archive = [a for a in self._pick_archive
+                              if self._pick_key(a["station"], a["entry"]) not in gone]
+        self._pick_event.pop((trace_id, round(ts, 3)), None)
 
         # 3) Remove artists and clean pick_lines
         items = self.pick_lines.get(trace_id, [])
@@ -2496,6 +2637,9 @@ class PlotProj:
         # 4) Housekeeping
         if self.current_pick and self.current_pick == (trace_id, pick_time):
             self.current_pick = None
+        if self.events:
+            self._refresh_events()  # counts; an event left without picks is removed
+            self._draw_events()
         csv_path = self.plot_config.get("pick_output_file")
 
         if csv_path:
@@ -2530,18 +2674,18 @@ class PlotProj:
         Split a pick file into blocks. A block ends at a blank line or at a line
         starting with 'Event' (Event_1, Event 1, EVENT...).
 
-        Returns (blocks, explicit): blocks is a list of (event_label or None, [lines]);
-        explicit is True when the file contains 'Event' lines.
-        A block without header line reuses the header of the previous block.
+        Returns (blocks, explicit): blocks is a list of (event_label or None,
+        event_line or None, [lines]); explicit is True when the file contains
+        'Event' lines. A block without header line reuses the previous header.
         """
         import re
         event_re = re.compile(r"^\s*event", re.IGNORECASE)
-        blocks, cur, label, explicit = [], [], None, False
+        blocks, cur, label, ev_line, explicit = [], [], None, None, False
 
         def flush():
             nonlocal cur
             if [ln for ln in cur if ln.strip()]:
-                blocks.append((label, cur))
+                blocks.append((label, ev_line, cur))
             cur = []
 
         for ln in text.splitlines():
@@ -2550,26 +2694,28 @@ class PlotProj:
                 explicit = True
                 tok = ln.split()
                 label = " ".join(tok[:2]) if tok[0].lower() == "event" and len(tok) > 1 else tok[0]
+                ev_line = ln.rstrip()
             elif not ln.strip():
                 if [x for x in cur if x.strip()]:  # end of a block (blank right after 'Event' is ignored)
                     flush()
-                    label = None if explicit else label
+                    if explicit:
+                        label, ev_line = None, None
             else:
                 cur.append(ln)
         flush()
         return blocks, explicit
 
     @staticmethod
-    def _fix_gau_header(header, first_row):
+    def _fix_gau_header(h, r):
         """Old ISP format: header without the GAU column but data rows with a GAU
-        token before Err (one token more than the header). Add the column name."""
-        h, r = header.split(), first_row.split()
+        token before Err (one token more than the header). Add the column name.
+        h, r: header and first row as lists of values."""
         if "GAU" in h or "Err" not in h or len(r) != len(h) + 1:
-            return header
+            return h
         i = h.index("Err")
         if r[i].upper() != "GAU":
-            return header
-        return " ".join(h[:i] + ["GAU"] + h[i:])
+            return h
+        return h[:i] + ["GAU"] + h[i:]
 
     @staticmethod
     def _row_time(datestr, hhmm, sec):
@@ -2585,36 +2731,66 @@ class PlotProj:
         t = UTCDateTime(int(d[:4]), int(d[4:6]), int(d[6:8]), int(hm[:-2]), int(hm[-2:]))
         return t + s_int + us * 1e-6
 
-    def _match_trace(self, sta, comp):
-        """Trace with this station and channel; fallback: same station and same
-        component letter; last fallback: same station."""
-        same_sta = [tr for tr in self.trace_list if getattr(tr.stats, "station", "") == sta]
+    def _match_trace(self, sta, comp, phase="?", traces=None, fallback=True, time=None):
+        """
+        Trace for a pick of station 'sta' (only traces that contain 'time', when given:
+        a pick of another day is not drawn on today's trace, it is kept in the file):
+          1) same channel, 2) same component letter,
+          3) component unknown ('?', ISP files) or not found: by phase,
+             P -> vertical (Z), S -> horizontal (N/E/1/2/R/T),
+          4) any trace of the station (if fallback).
+        """
+        pool = self.trace_list if traces is None else traces
+        same_sta = [tr for tr in pool if getattr(tr.stats, "station", "") == sta]
+        if time is not None:
+            t = UTCDateTime(time)
+            same_sta = [tr for tr in same_sta
+                        if tr.stats.starttime - 1.0 <= t <= tr.stats.endtime + 1.0]
+        if not same_sta:
+            return None
         for tr in same_sta:
             if tr.stats.channel == comp:
                 return tr
-        for tr in same_sta:
-            if comp and tr.stats.channel[-1:] == comp[-1:]:
-                return tr
-        return same_sta[0] if same_sta else None
+        letter = (comp or "")[-1:].upper()
+        if letter and letter != "?":
+            for tr in same_sta:
+                if tr.stats.channel[-1:].upper() == letter:
+                    return tr
+        ph = str(phase or "?").upper()
+        wanted = ("Z",) if ph.startswith("P") else ("N", "E", "1", "2", "R", "T") if ph.startswith("S") else ()
+        for w in wanted:
+            for tr in same_sta:
+                if tr.stats.channel[-1:].upper() == w:
+                    return tr
+        return same_sta[0] if fallback else None
+
+    @staticmethod
+    def _to_float(value, default=float("nan")):
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return default
 
     def import_nlloc_obs(self, input_file: str, delimiter=r"\s+"):
         """
-        Load picks from an ISP/CSV-like phase table with headers:
+        Load picks from an ISP/CSV-like phase table with headers, e.g.
           Station_name Instrument Component P_phase_onset P_phase_descriptor First_Motion
           Date Hour_min Seconds Err ErrMag Coda_duration Amplitude Period
+        or the ISP/NLLoc input (Hourmin ... Seconds GAU Err ...).
 
-        Single or MULTI-EVENT files. Events are separated by blank lines and/or by
-        lines starting with 'Event' (e.g. 'Event_1'); each block may repeat the header.
-        In a multi-event file every event is drawn as a vertical line with a label,
-        and its picks get the same colour.
+        Single or MULTI-EVENT files. Events are separated by blank lines (ISP
+        nll_input) or by blank lines plus 'Event_X' lines (coincidence trigger);
+        each block may repeat the header. Every event is drawn as a vertical line
+        with a label, and its picks get the same colour.
 
-        Imports into trace.stats.picks (with key 'event' for event picks), self.picks,
-        and draws labels/lines. Picks already loaded are not duplicated.
+        Nothing of the file is lost when picks are later added or deleted:
+          - the column layout, delimiter and event separators are remembered and
+            the file is written back in the same format,
+          - picks of stations that are not loaded are kept and written back
+            in their event,
+          - each pick keeps its original row (error, coda, period...).
         S-wave polarity on import: '+'->'U', '-'->'D'  (P keeps U/D/?)
         """
-        import io
-        import pandas as pd
-
         if not os.path.isfile(input_file):
             print(f"[ERROR] File not found: {input_file}")
             return
@@ -2631,58 +2807,77 @@ class PlotProj:
         if not blocks:
             print(f"[INFO] No picks in '{input_file}'.")
             return
+
+        # delimiter: whitespace (default) or the one given (e.g. load_picks --delim ,)
+        import re
+        whitespace = delimiter in (None, "", r"\s+", " ", "\t")
+        if whitespace:
+            def split(line):
+                return line.split()
+        else:
+            def split(line):
+                return [x.strip() for x in re.split(delimiter, line.strip())]
         # Blocks are events when the file has 'Event' lines (only those blocks),
         # or when it has several blank-line separated blocks (ISP multi-event).
         multi = explicit or len(blocks) > 1
 
-        new_events = []
+        new_events, unassociated_extra = [], []
         added = duplicated = unmatched = skipped = 0
         header = None
+        cols = None
 
-        for n_block, (label, lines) in enumerate(blocks, start=1):
-            first = lines[0].split()
+        def col(raw, key):
+            for name in self._PICK_COLUMNS[key]:
+                if name in raw:
+                    return raw[name]
+            return None
+
+        for n_block, (label, ev_line, lines) in enumerate(blocks, start=1):
+            first = split(lines[0])
             if any(name in first for name in self._PICK_COLUMNS["station"]):
-                header = lines[0]
+                body = lines[1:]
+                cols = first
+                if body:
+                    cols = self._fix_gau_header(cols, split(body[0]))
+                if self._pick_layout is None or n_block == 1:
+                    if not whitespace and len(delimiter) == 1:
+                        out_delim = delimiter  # e.g. ',' or ';' -> written back the same way
+                    else:
+                        out_delim = "\t" if "\t" in lines[0] else " "
+                    self._pick_layout = {"columns": cols, "delim": out_delim,
+                                         "style": "event_lines" if explicit else ("blank" if multi else "single")}
+            elif cols is not None:
                 body = lines
-            elif header is not None:
-                body = [header] + lines
             else:
                 print(f"[WARN] Block {n_block} has no header line, skipped.")
                 continue
-            if len(body) > 1:
-                fixed = self._fix_gau_header(body[0], body[1])
-                if fixed != body[0]:
-                    body = [fixed] + body[1:]
-
-            try:
-                df = pd.read_csv(io.StringIO("\n".join(body)), delimiter=delimiter, engine="python")
-            except Exception as e:
-                print(f"[WARN] Block {n_block} could not be read: {e}")
-                continue
-
-            colmap = {}
-            for key, names in self._PICK_COLUMNS.items():
-                colmap[key] = next((nm for nm in names if nm in df.columns), None)
-            missing = [k for k, v in colmap.items() if v is None and k != "amplitude"]
+            missing = [k for k in self._PICK_COLUMNS if k != "amplitude"
+                       and not any(name in cols for name in self._PICK_COLUMNS[k])]
             if missing:
                 print(f"[WARN] Block {n_block}: missing required columns {missing}, skipped.")
                 continue
 
             is_event = multi and (label is not None or not explicit)
             if is_event:
-                ev = {"label": label or f"Event_{len(new_events) + 1}", "picks": [],
-                      "stations": set(), "matched": 0, "entries": [], "keys": []}
+                ev = {"label": label or f"Event_{len(new_events) + 1}", "line": ev_line,
+                      "picks": [], "stations": set(), "entries": [], "extra": []}
                 new_events.append(ev)
 
-            for _, row in df.iterrows():
+            for line in body:
+                toks = split(line)
+                if not toks:
+                    continue
+                if len(toks) != len(cols):
+                    skipped += 1
+                    print(f"[WARN] Row skipped ({len(toks)} values, {len(cols)} columns): {line.strip()}")
+                    continue
+                raw = dict(zip(cols, toks))
                 try:
-                    sta = str(row[colmap["station"]]).strip()
-                    comp = str(row[colmap["component"]]).strip()
-                    phase = str(row[colmap["phase"]]).strip().upper()
-                    fm_up = str(row[colmap["first_motion"]]).strip().upper()
-                    t = self._row_time(row[colmap["date"]], row[colmap["hour_min"]],
-                                       row[colmap["seconds"]])
-                    amp = float(row[colmap["amplitude"]]) if colmap["amplitude"] else float("nan")
+                    sta = col(raw, "station").strip()
+                    comp = col(raw, "component").strip()
+                    phase = col(raw, "phase").strip().upper()
+                    fm_up = col(raw, "first_motion").strip().upper()
+                    t = self._row_time(col(raw, "date"), col(raw, "hour_min"), col(raw, "seconds"))
                 except Exception as e:
                     skipped += 1
                     print(f"[WARN] Row skipped: {e}")
@@ -2692,33 +2887,43 @@ class PlotProj:
                     pol_ui = {"+": "U", "-": "D"}.get(fm_up, fm_up if fm_up in ("U", "D", "?") else "?")
                 else:
                     pol_ui = fm_up if fm_up in ("U", "D", "?") else "?"
+                # numeric pick error: 'Err' in ISP files (GAU column), 'ErrMag' in SurfQuake files
+                err = raw.get("ErrMag") if "ErrMag" in raw else raw.get("Err")
+                entry = {"time": t.timestamp, "phase": phase, "polarity": pol_ui,
+                         "amplitude": self._to_float(col(raw, "amplitude")),
+                         "err": self._to_float(err, 0.0),
+                         "coda": self._to_float(raw.get("Coda_duration"), 0.0),
+                         "period": self._to_float(raw.get("Period"), 0.0),
+                         "raw": raw}  # original row, written back unchanged
 
                 if is_event:
                     ev["picks"].append((t, phase))
                     ev["stations"].add(sta)
+                self._pick_order.setdefault(self._pick_key(sta, entry), len(self._pick_order))
 
-                match = self._match_trace(sta, comp)
+                match = self._match_trace(sta, comp, phase, time=t)
                 if match is None:
+                    # station not loaded (or no data at that time): keep the row, it is written back
                     unmatched += 1
+                    extra = {"id": f"..{sta}.{comp}", "station": sta, "channel": comp, "entry": entry}
+                    (ev["extra"] if is_event else unassociated_extra).append(extra)
                     continue
 
                 if not hasattr(match.stats, "picks"):
                     match.stats.picks = []
-                if any(abs(p.get("time", -1e12) - t.timestamp) < 1e-3 and p.get("phase") == phase
-                       for p in match.stats.picks):
+                existing = next((p for p in match.stats.picks
+                                 if abs(p.get("time", -1e12) - t.timestamp) < 1e-3
+                                 and str(p.get("phase", "")).upper() == phase), None)
+                if existing is not None:
                     duplicated += 1
-                    if is_event:  # an already loaded pick can still belong to this event
-                        ev["keys"].append((match.id, round(t.timestamp, 3)))
-                        ev["matched"] += 1
+                    if is_event and not existing.get("event"):
+                        ev["entries"].append(existing)  # an already loaded pick can belong to this event
                     continue
 
-                entry = {"time": t.timestamp, "phase": phase, "amplitude": amp, "polarity": pol_ui}
                 if is_event:
                     ev["entries"].append(entry)  # 'event' label set once the event is final
-                    ev["keys"].append((match.id, round(t.timestamp, 3)))
-                    ev["matched"] += 1
                 match.stats.picks.append(entry)
-                self.picks.setdefault(match.id, []).append((t.datetime, phase, amp, pol_ui))
+                self.picks.setdefault(match.id, []).append((t.datetime, phase, entry["amplitude"], pol_ui))
                 added += 1
 
         # Event time = centroid of the P picks (all picks if there is no P)
@@ -2729,8 +2934,6 @@ class PlotProj:
             ev["time"] = UTCDateTime(sum(t.timestamp for t in times) / len(times))
             ev["first"] = min(t for t, _ in ev["picks"])
             ev["last"] = max(t for t, _ in ev["picks"])
-            ev["n_picks"] = len(ev["picks"])
-            ev["n_stations"] = len(ev["stations"])
 
             # Same event already loaded (file imported twice): reuse it
             same = next((e for e in self.events if abs(e["time"] - ev["time"]) < 1e-3
@@ -2741,14 +2944,24 @@ class PlotProj:
                 while ev["label"] in used:
                     ev["label"] = f"{base}#{k}"
                     k += 1
+                ev["color"] = self.EVENT_COLORS[self._event_color_n % len(self.EVENT_COLORS)]
+                self._event_color_n += 1
                 self.events.append(ev)
                 same = ev
+                for extra in ev["extra"]:  # rows of stations not loaded, kept with their event
+                    extra["entry"]["event"] = same["label"]
+                    self._pick_archive.append(extra)
             for entry in ev.pop("entries"):
                 entry["event"] = same["label"]
-            same.setdefault("keys", [])
-            same["keys"] = list(dict.fromkeys(same["keys"] + ev.pop("keys")))
+            ev.pop("extra", None)
+            ev.pop("picks", None)
+            ev.pop("stations", None)
+        known = {self._pick_key(a["station"], a["entry"]) for a in self._pick_archive}
+        for extra in unassociated_extra:
+            if self._pick_key(extra["station"], extra["entry"]) not in known:
+                self._pick_archive.append(extra)
         self.events.sort(key=lambda e: e["time"])
-        self._reindex_pick_events()
+        self._refresh_events()
 
         if self.fig and getattr(self, "displayed_traces", None) and self.axs is not None:
             self._redraw_picks()
@@ -2756,23 +2969,83 @@ class PlotProj:
                 self._update_info_box()
 
         msg = f"[INFO] Imported {added} picks from '{input_file}'"
-        extra = []
+        extra_msg = []
         if duplicated:
-            extra.append(f"{duplicated} already loaded")
+            extra_msg.append(f"{duplicated} already loaded")
         if unmatched:
-            extra.append(f"{unmatched} without trace")
+            extra_msg.append(f"{unmatched} of stations or times not loaded, kept in the file")
         if skipped:
-            extra.append(f"{skipped} unreadable")
-        print(msg + (f" ({', '.join(extra)})." if extra else "."))
+            extra_msg.append(f"{skipped} unreadable")
+        print(msg + (f" ({', '.join(extra_msg)})." if extra_msg else "."))
         if new_events:
             self.print_event_summary()
 
-    def _reindex_pick_events(self):
-        """(trace_id, timestamp) -> event index, rebuilt after sorting self.events."""
-        self._pick_event = {key: i for i, e in enumerate(self.events) for key in e.get("keys", [])}
+    def _all_pick_records(self):
+        """
+        Every pick, once: (station, channel, entry, trace_id or None, shown).
+        Picks on the loaded traces first, then the ones kept aside (traces no
+        longer in the list, stations not loaded).
+        """
+        records, seen = [], set()
+        for tr in self.trace_list:
+            for entry in getattr(tr.stats, "picks", []) or []:
+                if entry.get("time") is None:
+                    continue
+                key = self._pick_key(tr.stats.station, entry)
+                if key not in seen:
+                    seen.add(key)
+                    records.append((tr.stats.station, tr.stats.channel, entry, tr.id, True))
+        for a in self._pick_archive:
+            key = self._pick_key(a["station"], a["entry"])
+            if key not in seen:
+                seen.add(key)
+                records.append((a["station"], a["channel"], a["entry"], None, False))
+        return records
+
+    def _refresh_events(self):
+        """
+        Recompute every event from the picks it has now (after adding, deleting,
+        cutting...): number of picks, picks on loaded traces, stations, time span,
+        and the pick -> event map used for colours. The event time (line) is kept.
+        An event left without picks is removed.
+        """
+        if not self.events:
+            self._pick_event = {}
+            return
+        stats = {e["label"]: {"times": [], "stations": set(), "matched": 0} for e in self.events}
+        for station, _, entry, _, shown in self._all_pick_records():
+            st = stats.get(entry.get("event"))
+            if st is None:
+                continue
+            st["times"].append(entry["time"])
+            st["stations"].add(station)
+            st["matched"] += int(shown)
+
+        kept = []
+        for e in self.events:
+            st = stats[e["label"]]
+            if not st["times"]:
+                print(f"[INFO] {e['label']} has no picks left and was removed.")
+                continue
+            e["n_picks"] = len(st["times"])
+            e["matched"] = st["matched"]
+            e["n_stations"] = len(st["stations"])
+            e["first"] = UTCDateTime(min(st["times"]))
+            e["last"] = UTCDateTime(max(st["times"]))
+            kept.append(e)
+        self.events = kept
+
+        index = {e["label"]: i for i, e in enumerate(self.events)}
+        self._pick_event = {}
+        for tr in self.trace_list:
+            for entry in getattr(tr.stats, "picks", []) or []:
+                i = index.get(entry.get("event"))
+                if i is not None and entry.get("time") is not None:
+                    self._pick_event[(tr.id, round(entry["time"], 3))] = i
 
     def print_event_summary(self):
         """Print the imported events: time, picks, stations, time span."""
+        self._refresh_events()
         if not self.events:
             print("[INFO] No events loaded.")
             return
@@ -2792,9 +3065,9 @@ class PlotProj:
         except Exception:
             return 'r'
         idx = self._pick_event.get((trace_id, round(ts, 3)))
-        if idx is None:
+        if idx is None or idx >= len(self.events):
             return 'r'
-        return self.EVENT_COLORS[idx % len(self.EVENT_COLORS)]
+        return self.events[idx].get("color", self.EVENT_COLORS[idx % len(self.EVENT_COLORS)])
 
     def _remove_event_artists(self):
         for artist in self.event_artists:
@@ -2824,7 +3097,7 @@ class PlotProj:
             t = ev.get("time")
             if t is None or not (t_min <= t <= t_max):
                 continue  # drawing it would stretch the time axis
-            color = self.EVENT_COLORS[i % len(self.EVENT_COLORS)]
+            color = ev.get("color", self.EVENT_COLORS[i % len(self.EVENT_COLORS)])
             x = mdt.date2num(t.datetime)
             for ax in self.axs:
                 line = ax.axvline(x=x, color=color, linestyle='-', linewidth=1.2, alpha=0.8, zorder=4)
@@ -2837,94 +3110,110 @@ class PlotProj:
                              bbox=dict(boxstyle="round,pad=0.2", fc=color, ec=color, alpha=0.85))
             self.event_artists.append(label)
 
-    def write_isp_table_manual(self, filepath: str, delimiter: str = " ", write_header_when_empty: bool = True):
+    _SURFQUAKE_PICK_COLUMNS = ['Station_name', 'Instrument', 'Component', 'P_phase_onset', 'P_phase_descriptor', 'First_Motion', 'Date', 'Hour_min', 'Seconds', 'Err', 'ErrMag', 'Coda_duration', 'Amplitude', 'Period']
+
+    @staticmethod
+    def _pick_row(columns, station, channel, entry):
         """
-        Overwrite an ISP/CSV-like table with current picks.
+        One table row in the given column layout. An imported pick keeps its
+        original row (same layout); a new pick is built from its values.
+        """
+        raw = entry.get("raw")
+        if isinstance(raw, dict) and all(c in raw for c in columns):
+            return [raw[c] for c in columns]
+
+        phase = (entry.get("phase") or "?").upper()
+        pol = (entry.get("polarity") or "?").upper()
+        # ISP/NLLoc polarity mapping: S polarity as +/-
+        fm = "+" if (phase.startswith("S") and pol == "U") else \
+            "-" if (phase.startswith("S") and pol == "D") else \
+            (pol if pol in ("U", "D", "?") else "?")
+        t = UTCDateTime(entry["time"])
+        sec_val = t.second + t.microsecond * 1e-6
+        if sec_val >= 60:
+            sec_val = 59.999  # guard rare round-up
+        err = PlotProj._to_float(entry.get("err"), 0.0)
+        isp_layout = "GAU" in columns  # ISP nll_input: 'GAU' column, number in 'Err'
+        values = {
+            "Station_name": station or "UNK", "Instrument": "?", "Component": channel or "?",
+            "P_phase_onset": "?", "P_phase_descriptor": phase, "First_Motion": fm,
+            "Date": t.strftime("%Y%m%d"), "Hour_min": t.strftime("%H%M"), "Hourmin": t.strftime("%H%M"),
+            "Seconds": f"{sec_val:06.3f}", "GAU": "GAU",
+            "Err": f"{err:.2E}" if isp_layout else "GAU", "ErrMag": f"{err:.2E}",
+            "Coda_duration": f"{PlotProj._to_float(entry.get('coda'), 0.0):.1f}",
+            "Amplitude": f"{PlotProj._to_float(entry.get('amplitude'), 0.0):.2f}",
+            "Period": f"{PlotProj._to_float(entry.get('period'), 0.0):.2f}",
+        }
+        return [values.get(c, "?") for c in columns]
+
+    def write_isp_table_manual(self, filepath: str, delimiter: str = None, write_header_when_empty: bool = True):
+        """
+        Overwrite the pick table with the current picks.
+
+        When the picks come from an imported file, that file's layout is kept:
+        same columns and delimiter, and the same event separators
+          - 'blank'       : events separated by a blank line (ISP nll_input)
+          - 'event_lines' : blank line + 'Event_X' line (coincidence trigger)
+        Each event block is written with its header. Picks added later go to their
+        event; picks without event are written in the last block (in a 'blank'
+        file that block is read back as a new event, after the existing ones). Picks of stations not loaded
+        or of traces no longer shown are written too, so nothing is lost.
         If there are no picks, still overwrite the file:
           - If write_header_when_empty=True (default): write only the header row.
           - If False: create an empty file.
         """
         import os, tempfile
-        from obspy import UTCDateTime
 
-        header = ("Station_name Instrument Component P_phase_onset P_phase_descriptor First_Motion "
-                  "Date Hour_min Seconds Err ErrMag Coda_duration Amplitude Period")
+        layout = self._pick_layout or {"columns": self._SURFQUAKE_PICK_COLUMNS, "delim": " ",
+                                       "style": "single"}
+        columns = layout["columns"]
+        delim = delimiter if delimiter is not None else layout["delim"]
+        header = delim.join(columns)
 
-        rows = []
-        event_rows = {}  # event label -> rows (picks imported from a multi-event file)
-        for tr in self.trace_list:
-            if not hasattr(tr.stats, "picks"):
-                continue
-            sta = getattr(tr.stats, "station", "") or "UNK"
-            inst = "?"
-            comp = getattr(tr.stats, "channel", "") or "???"
-            onset = "?"
+        if self.events:
+            self._refresh_events()
+        labels = [e["label"] for e in self.events]
+        free_rows, event_rows = [], {lab: [] for lab in labels}
+        # same row order as the imported file; new picks after them, by time
+        records = sorted(self._all_pick_records(),
+                         key=lambda r: (self._pick_order.get(self._pick_key(r[0], r[2]), float("inf")),
+                                        r[2]["time"]))
+        for station, channel, entry, _, _ in records:
+            row = self._pick_row(columns, station, channel, entry)
+            lab = entry.get("event")
+            (event_rows[lab] if lab in event_rows else free_rows).append(row)
 
-            for p in tr.stats.picks:
-                ts = p.get("time")
-                if ts is None:
-                    continue
-                phase = (p.get("phase") or "?").upper()
-                pol = (p.get("polarity") or "?").upper()
+        blocks = []
+        for ev in self.events:
+            if event_rows[ev["label"]]:
+                blocks.append((ev, event_rows[ev["label"]]))
+        if free_rows:
+            # last block: the events before it keep their number when the file is reloaded
+            blocks.append((None, free_rows))
 
-                # ISP/NLLoc polarity mapping:
-                fm = "+" if (phase.startswith("S") and pol == "U") else \
-                    "-" if (phase.startswith("S") and pol == "D") else \
-                        (pol if pol in ("U", "D", "?") else "?")
-
-                amp = p.get("amplitude", 0.0)
-                period = p.get("period", 0.0)
-                coda = p.get("coda", 0.0)
-                err_model = "GAU"
-                err_mag = 0.0
-
-                t = UTCDateTime(ts)
-                date = t.strftime("%Y%m%d")
-                hhmm = t.strftime("%H%M")
-
-                # Seconds must be SS.sss with leading zero, e.g., 02.560
-                sec_val = t.second + t.microsecond * 1e-6
-                if sec_val >= 60:
-                    sec_val = 59.999  # guard rare round-up
-                seconds_str = f"{sec_val:06.3f}"
-
-                row = [
-                    sta, inst, comp, onset, phase, fm,
-                    date, hhmm, seconds_str, err_model, f"{err_mag:.2E}",
-                    f"{float(coda):.1f}", f"{float(amp):.2f}", f"{float(period):.2f}"
-                ]
-                if p.get("event"):
-                    event_rows.setdefault(p["event"], []).append(row)
-                else:
-                    rows.append(row)
-
-        # Always overwrite (even if rows is empty)
+        # Always overwrite (even if there are no rows)
         dirpath = os.path.dirname(os.path.abspath(filepath)) or "."
         with tempfile.NamedTemporaryFile("w", delete=False, dir=dirpath) as tf:
             tmp = tf.name
-            if rows or (write_header_when_empty and not event_rows):
+            if not blocks and write_header_when_empty:
                 tf.write(header + "\n")
-            for r in rows:
-                tf.write(delimiter.join(map(str, r)) + "\n")
-            # picks of imported events: one block per event, so the file can be re-imported
-            order = [e["label"] for e in getattr(self, "events", [])]
-            order += [lab for lab in event_rows if lab not in order]
-            for lab in order:
-                if lab not in event_rows:
-                    continue
-                line = lab if lab.lower().startswith("event") else f"Event {lab}"
-                tf.write(f"\n{line}\n{header}\n")
-                for r in event_rows[lab]:
-                    tf.write(delimiter.join(map(str, r)) + "\n")
+            for n, (ev, rows) in enumerate(blocks):
+                if n:
+                    tf.write("\n")  # events are separated by a blank line
+                if ev is not None and (layout["style"] == "event_lines" or self._pick_layout is None):
+                    line = ev.get("line") or ev["label"]
+                    tf.write((line if line.lower().startswith("event") else f"Event {line}") + "\n")
+                tf.write(header + "\n")
+                for r in rows:
+                    tf.write(delim.join(map(str, r)) + "\n")
         os.replace(tmp, filepath)
 
-        n_rows = len(rows) + sum(len(v) for v in event_rows.values())
+        n_rows = sum(len(rows) for _, rows in blocks)
         if n_rows:
-            print(f"[INFO] Wrote {n_rows} picks to ISP table (overwritten): {filepath}")
+            n_ev = sum(1 for ev, _ in blocks if ev is not None)
+            where = f" in {n_ev} event(s)" if n_ev else ""
+            print(f"[INFO] Wrote {n_rows} picks{where} to pick table (overwritten): {filepath}")
         else:
             msg = "[INFO] No picks remain — CSV overwritten "
             msg += "(header only)." if write_header_when_empty else "(empty file)."
             print(msg, filepath)
-
-
-
