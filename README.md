@@ -9,7 +9,7 @@ static stress drop, apparent stress) from the inversion of P-wave and S-wave and
 
 # Install
 
-Current version 1.8.3
+Current version 1.8.5
 
 ```
 >> (environment) pip install surfquake
