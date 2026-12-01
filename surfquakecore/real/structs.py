@@ -12,7 +12,7 @@
 
 from __future__ import annotations
 from dataclasses import dataclass, field, fields
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 from typing import List, Optional
 
 
@@ -57,9 +57,14 @@ class EventLocation:
             if len(values) != 17:
                 raise ValueError(f"The data {line} can't be converted to EventLocation")
 
+            # values[5] is the origin time in seconds from the start of the day REAL was run for (-D).
+            # It can be negative (event just before midnight found with the picks of the next day) or
+            # larger than 86400; values[4] (hh:mm:ss) is then not a valid time (e.g. 00:00:-5.230),
+            # so the origin date-time is built from the day and the seconds
+            run_day = datetime(int(values[1]), int(values[2]), int(values[3]))
             return cls(
                 event_id=int(values[0]),
-                date=datetime.strptime(f"{values[3]}.{values[2]}.{values[1]} {values[4]}", '%d.%m.%Y %H:%M:%S.%f'),
+                date=run_day + timedelta(seconds=float(values[5])),
                 origin_time=float(values[5]),
                 residual=float(values[6]),
                 lat=float(values[7]),

@@ -4,6 +4,11 @@ import datetime
 import pandas as pd
 from obspy import UTCDateTime
 
+# REAL writes the magnitude as -inf / -nan when the picks have no amplitude (e.g. PhaseNet or ccpick run
+# without amplitudes); these names let eval() read those events back instead of silently dropping them
+inf = float("inf")
+nan = float("nan")
+
 
 class EventLocation:
     def __init__(self, **kwargs):
@@ -144,6 +149,16 @@ class ConversionUtils:
         return polarities
 
     @staticmethod
+    def _real_run_day(event):
+        """
+        Day REAL was run for (its -D option): the event origin date-time minus its origin time in
+        seconds of that day. The absolute times of the phases are counted from this day.
+        """
+        t0 = event.date - datetime.timedelta(seconds=event.origin_time)
+        t0 = t0 + datetime.timedelta(hours=12)  # robust against rounding of the origin time
+        return datetime.datetime(t0.year, t0.month, t0.day)
+
+    @staticmethod
     def real2nll(realfile, nllfile, polarity_files=None, tol=0.05):
         """
         Convert the REAL output into a NonLinLoc pick file (one block per event).
@@ -196,15 +211,18 @@ class ConversionUtils:
                     else:
                         weight = 5.00E-01
 
-                    _time = datetime.datetime.utcfromtimestamp(data_save[i].phases[j].absolute_travel_time)
+                    # Pick time: absolute_travel_time is in seconds from the start of the day REAL was run
+                    # for (it can be > 86400 or the event origin can be on the previous day), so the full
+                    # date-time is built from that day, rounded to ms so that 59.9996 s is never written as 60.000
+                    run_day = ConversionUtils._real_run_day(data_save[i])
+                    t_pick = UTCDateTime(run_day) + data_save[i].phases[j].absolute_travel_time
+                    t_pick = UTCDateTime(round(t_pick.timestamp, 3))
+                    date_str = t_pick.strftime("%Y%m%d")
+                    hour = f'{t_pick.hour:02}'
+                    minute = f'{t_pick.minute:02}'
+                    seconds = t_pick.second + t_pick.microsecond / 1e6
 
-                    hour = f'{_time.hour:02}'
-                    minute = f'{_time.minute:02}'
-                    month = f'{data_save[i].date.month:02}'
-                    day = f'{data_save[i].date.day:02}'
                     # Component and first motion from the original picks: same station, phase, time within tol
-                    d = data_save[i].date
-                    t_pick = UTCDateTime(d.year, d.month, d.day) + data_save[i].phases[j].absolute_travel_time
                     comp, fm = ConversionUtils.match_pick(pick_info, data_save[i].phases[j].station,
                                                           data_save[i].phases[j].phase_name, t_pick, tol=tol)
                     n_total += 1
@@ -212,9 +230,9 @@ class ConversionUtils:
                         n_found += 1
 
                     g.write(f"{data_save[i].phases[j].station}\t?\t{comp}\t?\t{data_save[i].phases[j].phase_name}\t{fm}\t"
-                            f"{str(data_save[i].date.year) + month + day}\t"
+                            f"{date_str}\t"
                             f"{hour + minute}\t"
-                            f"{_time.second + _time.microsecond / 1000000:06.3f}\t"
+                            f"{seconds:06.3f}\t"
                             f"GAU\t{weight:.2E}\t"
                             f"-1.00E+00\t{data_save[i].phases[j].phase_amplitude}\t-1.00E+00\n")
 

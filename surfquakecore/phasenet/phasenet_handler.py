@@ -714,10 +714,14 @@ class PhasenetUtils:
                         # idx = pick samples from file waveform starttime, date_start = datetime of the starttime
                         delta_time = int(idx[j]) * sampling_interval
                         t_pick = date_start + timedelta(seconds=delta_time)
-                        rows.append([date_start.strftime("%Y%m%d"), network + '.' + station + '.' + phase,
-                                     date_start.year, date_start.month, date_start.day, network, station, 1,
-                                     delta_time + ss, t_pick.strftime("%Y-%m-%dT%H:%M:%S.%f"), prob[j],
-                                     float(amp[j]) * 2080 * 25 if has_amp else 0, phase, channel])
+                        # The day and the seconds of the pick (tt) are those of the pick itself, not those
+                        # of the trace start: a day file that starts some ms before midnight would otherwise
+                        # put all its picks in the previous day with tt > 86400
+                        pick_day = datetime(t_pick.year, t_pick.month, t_pick.day)
+                        rows.append([pick_day.strftime("%Y%m%d"), network + '.' + station + '.' + phase,
+                                     pick_day.year, pick_day.month, pick_day.day, network, station, 1,
+                                     (t_pick - pick_day).total_seconds(), t_pick.strftime("%Y-%m-%dT%H:%M:%S.%f"),
+                                     prob[j], float(amp[j]) * 2080 * 25 if has_amp else 0, phase, channel])
 
         split_picks_ = pd.DataFrame(rows, columns=columns)
 
