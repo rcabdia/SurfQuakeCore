@@ -162,6 +162,7 @@ Analysis:
 #    name: 'particle_motion'
 #    output_path: './particle_motion'
 
+
   # --- dop_filter: Degree-Of-Polarization filter per 3-component station
   #   (Schimmel & Gallart 2004). The S-transform of Z/N/E is weighted by
   #   DOP**power and inverted: polarized energy is kept, noise is attenuated.
@@ -194,6 +195,7 @@ Analysis:
 #    wlen: 7
 #    power: 2.0
 #    dop_min: 0.0
+
 
   # ===========================================================================
   # C. OPERATIONS AGAINST A REFERENCE TRACE (n traces in -> n traces out)
