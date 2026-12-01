@@ -149,6 +149,7 @@ class PlotProj:
         self.pick_type = "P"
         self.prompt_active = False
         self._prompt_open = False  # True while the command prompt runs: seismogram window locked
+        self._frozen_redraw = False  # True while the prompt redraws the plot (no picking, no blocking)
         self._lock_state = None  # what _lock_window changed, restored by _unlock_window
         self.utc_start = None
         self.utc_end = None
@@ -647,6 +648,11 @@ class PlotProj:
             plt.close(self.fig)
             return
 
+        if self._frozen_redraw:  # redrawn from the command prompt: it stays open
+            self._register_span_selector()  # ready for picking mode ('p'), disabled while locked
+            self._show_frozen(self.fig)
+            return
+
         if self.enable_command_prompt:
             plt.show(block=False)
             self.fig.canvas.draw_idle()
@@ -801,6 +807,10 @@ class PlotProj:
             plt.close(self.fig)
             return
 
+        if self._frozen_redraw:  # redrawn from the command prompt: it stays open
+            self._show_frozen(self.fig)
+            return
+
         if self.enable_command_prompt:
             plt.show(block=False)
             self.fig.canvas.draw_idle()
@@ -825,7 +835,9 @@ class PlotProj:
             print("No traces to plot.")
             return
 
+        plt.close(self.fig)
         fig, ax = plt.subplots(figsize=(12, 8))
+        self.fig = fig  # current figure: the command prompt can lock it
         n = len(traces)
         lw = self._rc.get("lines.linewidth", 0.8)
         for tr in traces:
@@ -872,6 +884,10 @@ class PlotProj:
             plt.close(fig)
             return
 
+        if self._frozen_redraw:  # redrawn from the command prompt: it stays open
+            self._show_frozen(fig)
+            return
+
         plt.show(block=True)
 
     # ==================================================================
@@ -889,9 +905,37 @@ class PlotProj:
             return "next"
         self._lock_window()
         try:
-            return PlotCommandPrompt(self).run()
+            while True:
+                result = PlotCommandPrompt(self).run()
+                if result != "replot":
+                    return result  # 'p' (picking mode), 'exit', ...
+                # A processing command (filter, cut, rotate, n/b pages...) changed the
+                # traces: redraw them and stay in the prompt, with the new plot locked.
+                self._unlock_window(keep_prompt_open=True)
+                self._redraw_frozen()
+                self._lock_window()
+                print("[INFO] Plot updated. The command prompt is still active "
+                      "('p' to return to picking mode).")
         finally:
             self._unlock_window()
+
+    def _redraw_frozen(self):
+        """Redraw the current plot type and page without entering picking mode
+        (non-blocking): used while the command prompt stays open."""
+        self._frozen_redraw = True
+        try:
+            self.plot(page=self.current_page)
+        finally:
+            self._frozen_redraw = False
+
+    def _show_frozen(self, fig):
+        """End of a plot method during a prompt redraw: show it and return to the prompt."""
+        plt.show(block=False)
+        try:
+            fig.canvas.draw_idle()
+            plt.pause(0.1)
+        except Exception:
+            pass
 
     def _lock_window(self):
         self._prompt_open = True
@@ -942,8 +986,10 @@ class PlotProj:
         except Exception:
             pass
 
-    def _unlock_window(self):
-        self._prompt_open = False
+    def _unlock_window(self, keep_prompt_open=False):
+        """Undo _lock_window on the locked figure. keep_prompt_open: the prompt goes
+        on (plot being redrawn), so events keep being ignored meanwhile."""
+        self._prompt_open = keep_prompt_open
         state, self._lock_state = self._lock_state, None
         if not state or state.get("fig") is None:
             return
