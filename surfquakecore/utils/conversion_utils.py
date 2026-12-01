@@ -53,56 +53,110 @@ class ConversionUtils:
 
         return catalog_preview
     @staticmethod
+    def _phase_key(phase):
+        """'P', 'Pg', 'Pn' -> 'P'; 'S', 'Sg' -> 'S'."""
+        phase = str(phase).strip()
+        return phase[:1].upper() if phase else ""
+
+    @staticmethod
+    def read_pick_info(pick_files):
+        """
+        Read the original picks (channel and first motion) so that they can be attached to
+        the picks associated by REAL, whose output only keeps network, station and phase.
+
+        pick_files: one path or a list of paths. Accepted formats:
+          - pick files in NonLinLoc format (nll_picks.txt, output of 'surfquake polarity', ...)
+          - original_picks.csv written by the pickers (columns station, phase, date_time, channel)
+        Files that cannot be read are skipped.
+
+        Returns {(station, 'P' or 'S'): [(UTCDateTime, component, first_motion), ...]}
+        """
+        info = {}
+        if not pick_files:
+            return info
+        if isinstance(pick_files, str):
+            pick_files = [pick_files]
+        for pick_file in pick_files:
+            if not os.path.isfile(pick_file):
+                continue
+            try:
+                if pick_file.lower().endswith(".csv"):
+                    ConversionUtils._add_csv_picks(info, pd.read_csv(pick_file))
+                else:
+                    df = pd.read_csv(pick_file, sep=r"\s+")
+                    if "Hourmin" in df.columns and "Hour_min" not in df.columns:
+                        df = df.rename(columns={"Hourmin": "Hour_min"})
+                    ConversionUtils._add_nll_picks(info, df)
+            except Exception:
+                continue  # not a pick file
+        return info
+
+    @staticmethod
+    def _add_nll_picks(info, df):
+        df = df[["Station_name", "Component", "P_phase_descriptor", "First_Motion",
+                 "Date", "Hour_min", "Seconds"]]
+        for _, row in df.iterrows():
+            key = (str(row["Station_name"]).strip(), ConversionUtils._phase_key(row["P_phase_descriptor"]))
+            hh, mm = divmod(int(row["Hour_min"]), 100)
+            t = UTCDateTime(str(int(row["Date"]))) + hh * 3600 + mm * 60 + float(row["Seconds"])
+            info.setdefault(key, []).append((t, str(row["Component"]).strip(), str(row["First_Motion"]).strip()))
+
+    @staticmethod
+    def _add_csv_picks(info, df):
+        df = df[["station", "phase", "date_time", "channel"]]
+        for _, row in df.iterrows():
+            key = (str(row["station"]).strip(), ConversionUtils._phase_key(row["phase"]))
+            info.setdefault(key, []).append((UTCDateTime(str(row["date_time"])), str(row["channel"]).strip(), "?"))
+
+    @staticmethod
+    def match_pick(info, station, phase, t_pick, tol=0.05, component="Z"):
+        """
+        Find the original pick of a REAL phase: same station, same phase type, time within tol.
+        Returns (component, first_motion), with '?' where nothing is known. The first motion is
+        only taken for P phases on the vertical channel (component).
+        """
+        candidates = [c for c in info.get((station, ConversionUtils._phase_key(phase)), [])
+                      if abs(c[0] - t_pick) <= tol]
+        if not candidates:
+            return "?", "?"
+        candidates.sort(key=lambda c: abs(c[0] - t_pick))
+        comp = next((c[1] for c in candidates if c[1] not in ("", "?", "nan")), "?")
+        fm = "?"
+        if ConversionUtils._phase_key(phase) == "P":
+            fm = next((c[2] for c in candidates if c[2] in ("U", "D") and c[1].endswith(component)), "?")
+        return comp, fm
+
+    @staticmethod
     def read_polarities(polarity_files, component="Z"):
         """
         Read the first-motion polarities of pick files in NonLinLoc format
         (for example, the output of 'surfquake polarity').
-
-        polarity_files: one path or a list of paths. Files that cannot be read are skipped.
         Returns {station: [(UTCDateTime, 'U' or 'D'), ...]} with the P picks of the
         vertical channels that have a polarity.
         """
         polarities = {}
-        if not polarity_files:
-            return polarities
-        if isinstance(polarity_files, str):
-            polarity_files = [polarity_files]
-        for polarity_file in polarity_files:
-            if not os.path.isfile(polarity_file):
+        for (sta, phase), picks in ConversionUtils.read_pick_info(polarity_files).items():
+            if phase != "P":
                 continue
-            try:
-                df = pd.read_csv(polarity_file, sep=r"\s+")
-                rows = df[["Station_name", "Component", "P_phase_descriptor", "First_Motion",
-                           "Date", "Hour_min", "Seconds"]]
-            except Exception:
-                continue  # not a pick file in NonLinLoc format
-            ConversionUtils._add_polarities(polarities, rows, component)
-        n = sum(len(v) for v in polarities.values())
-        if n > 0:
-            print(f"[INFO] {n} P-wave polarities read from {len(polarity_files)} pick file(s)")
-        return polarities
-
-    @staticmethod
-    def _add_polarities(polarities, df, component="Z"):
-        for _, row in df.iterrows():
-            fm = str(row["First_Motion"])
-            if fm not in ("U", "D") or not str(row["P_phase_descriptor"]).startswith("P"):
-                continue
-            if not str(row["Component"]).endswith(component):
-                continue
-            hh, mm = divmod(int(row["Hour_min"]), 100)
-            t = UTCDateTime(str(int(row["Date"]))) + hh * 3600 + mm * 60 + float(row["Seconds"])
-            polarities.setdefault(str(row["Station_name"]).strip(), []).append((t, fm))
+            for t, comp, fm in picks:
+                if fm in ("U", "D") and comp.endswith(component):
+                    polarities.setdefault(sta, []).append((t, fm))
         return polarities
 
     @staticmethod
     def real2nll(realfile, nllfile, polarity_files=None, tol=0.05):
         """
         Convert the REAL output into a NonLinLoc pick file (one block per event).
-        If polarity_files are given, the first motion (U/D) of each associated P pick is
-        copied from them: same station, vertical channel, time within tol seconds.
+        REAL does not keep the channel of the picks, so the original pick files
+        (polarity_files: nll_picks.txt, original_picks.csv, output of 'surfquake polarity'...)
+        are searched for each associated pick (same station, same phase, time within tol seconds)
+        to recover its Component and, for P picks on the vertical channel, its First_Motion (U/D).
         """
-        polarities = ConversionUtils.read_polarities(polarity_files)
+        pick_info = ConversionUtils.read_pick_info(polarity_files)
+        n_pol = sum(1 for picks in pick_info.values() for p in picks if p[2] in ("U", "D"))
+        if n_pol > 0:
+            print(f"[INFO] {n_pol} P-wave polarities read from the pick files")
+        n_found = n_total = 0
         with open(realfile, 'r') as f:
             data = f.read()
             f.close()
@@ -148,17 +202,16 @@ class ConversionUtils:
                     minute = f'{_time.minute:02}'
                     month = f'{data_save[i].date.month:02}'
                     day = f'{data_save[i].date.day:02}'
-                    # First motion from the polarity file: same station, P phase, time within tol
-                    fm = "?"
-                    sta = data_save[i].phases[j].station
-                    if data_save[i].phases[j].phase_name.startswith("P") and sta in polarities:
-                        d = data_save[i].date
-                        t_pick = UTCDateTime(d.year, d.month, d.day) + data_save[i].phases[j].absolute_travel_time
-                        t_pol, fm_pol = min(polarities[sta], key=lambda x: abs(x[0] - t_pick))
-                        if abs(t_pol - t_pick) <= tol:
-                            fm = fm_pol
+                    # Component and first motion from the original picks: same station, phase, time within tol
+                    d = data_save[i].date
+                    t_pick = UTCDateTime(d.year, d.month, d.day) + data_save[i].phases[j].absolute_travel_time
+                    comp, fm = ConversionUtils.match_pick(pick_info, data_save[i].phases[j].station,
+                                                          data_save[i].phases[j].phase_name, t_pick, tol=tol)
+                    n_total += 1
+                    if comp != "?":
+                        n_found += 1
 
-                    g.write(f"{data_save[i].phases[j].station}\t?\t?\t?\t{data_save[i].phases[j].phase_name}\t{fm}\t"
+                    g.write(f"{data_save[i].phases[j].station}\t?\t{comp}\t?\t{data_save[i].phases[j].phase_name}\t{fm}\t"
                             f"{str(data_save[i].date.year) + month + day}\t"
                             f"{hour + minute}\t"
                             f"{_time.second + _time.microsecond / 1000000:06.3f}\t"
@@ -167,4 +220,6 @@ class ConversionUtils:
 
                 g.write("\n")
 
-            g.close()
+        if n_total > 0 and n_found < n_total:
+            print(f"[WARNING] Channel not found in the pick files for {n_total - n_found} of {n_total} "
+                  f"associated picks; Component written as '?'")

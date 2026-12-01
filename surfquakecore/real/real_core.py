@@ -135,8 +135,10 @@ class RealCore:
 
         real_handler.save()
         real_handler.compute_t_dist()
-        # First-motion polarities: any pick file in NonLinLoc format found in the picking folder
-        # (e.g. nll_picks.txt edited by 'surfquake polarity') is used to fill the First_Motion column
-        polarity_files = glob.glob(os.path.join(self.picking_directory, "*.txt"))
+        # REAL output has no channel: the pick files found in the picking folder (nll_picks.txt,
+        # original_picks.csv, output of 'surfquake polarity'...) are used to fill the Component
+        # and First_Motion columns of the NonLinLoc file
+        polarity_files = sorted(glob.glob(os.path.join(self.picking_directory, "*.txt")) +
+                                glob.glob(os.path.join(self.picking_directory, "*.csv")))
         ConversionUtils.real2nll(realout, nllinput, polarity_files=polarity_files)
 
