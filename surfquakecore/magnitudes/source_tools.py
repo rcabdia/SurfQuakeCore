@@ -12,6 +12,7 @@
 import os
 import pandas as pd
 import yaml
+import re
 
 def _dig(data, *path):
     """data[path[0]][path[1]]... or None if any key is missing."""
@@ -23,13 +24,17 @@ def _dig(data, *path):
 
 
 def _num(value):
-    """float(value) or None (strings such as 'NaN' or None give None)."""
+    """float(value) or None (strings such as 'NaN' or None give None).
+    SourceSpec 1.8 with NumPy >= 2 writes numbers in the YAML as 'np.float64(3.72)': unwrap them."""
+    if isinstance(value, str):
+        m = re.fullmatch(r"\s*np\.\w+\((.*)\)\s*", value)
+        if m:
+            value = m.group(1)
     try:
         number = float(value)
     except (TypeError, ValueError):
         return None
     return None if number != number else number
-
 
 def _fmt(value, spec=None):
     """Number (optionally formatted with spec, e.g. '.2e') or the string 'NaN'."""
@@ -212,6 +217,9 @@ class ReadSource:
             rows.append(row)
 
         df_magnitudes = pd.DataFrame(rows, columns=SUMMARY_COLUMNS)
+        # sort the events by origin time (the yaml files are found in folder order)
+        times = pd.to_datetime(df_magnitudes['date_id'], format="%m/%d/%Y, %H:%M:%S.%f", errors="coerce")
+        df_magnitudes = df_magnitudes.iloc[times.argsort(kind="stable")]
         df_magnitudes.to_csv(summary_path, sep=";", index=False)
 
 

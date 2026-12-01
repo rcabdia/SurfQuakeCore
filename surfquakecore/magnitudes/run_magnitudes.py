@@ -151,6 +151,10 @@ class Automag:
         events, used_qml = [], set()
         for top_dir, _, files in os.walk(self.locations_directory):
             for file in sorted(files):
+                # one event per *.hyp; skip NonLinLoc summary files (last.hyp, location.sum.grid0.loc.hyp)
+                if (not file.endswith(".hyp") or file.startswith("._") or file == "last.hyp"
+                        or ".sum." in file):
+                    continue
                 file_hyp = os.path.join(top_dir, file)
                 try:
                     hyp_event = read_events(file_hyp, format="NLLOC_HYP")[0]
