@@ -427,9 +427,14 @@ class PlotProj:
             if target is None:
                 keep.append(a)
                 continue
-            if not hasattr(target.stats, "picks"):
-                target.stats.picks = []
-            target.stats.picks.append(dict(a["entry"]))
+            targets = [target]
+            if a["entry"].get("station_pick"):  # S pick without component: all horizontals again
+                targets = self._station_pick_targets(a["station"], "?", a["entry"].get("phase", "?"),
+                                                     a["entry"]["time"], traces=new)[0] or [target]
+            for target in targets:
+                if not hasattr(target.stats, "picks"):
+                    target.stats.picks = []
+                target.stats.picks.append(dict(a["entry"]))
             live.add(key)
             if key in newly:  # moved from one trace to another in this same change
                 n_new -= 1
@@ -2653,6 +2658,43 @@ class PlotProj:
                 tr.stats.picks = [p for p in tr.stats.picks if abs(p.get("time", -1e12) - ts) >= 1e-3]
                 if not tr.stats.picks:
                     del tr.stats.picks
+
+        # an S pick without component is shown on every horizontal of the station:
+        # deleting it on one channel deletes it on all of them
+        shared = {self._pick_key(sta, p) for sta, p in removed if p.get("station_pick")}
+        if shared:
+            for tr in self.trace_list:
+                if tr.id == trace_id or not getattr(tr.stats, "picks", None):
+                    continue
+                gone_here = [p for p in tr.stats.picks if p.get("station_pick")
+                             and self._pick_key(tr.stats.station, p) in shared]
+                if not gone_here:
+                    continue
+                tr.stats.picks = [p for p in tr.stats.picks if p not in gone_here]
+                if not tr.stats.picks:
+                    del tr.stats.picks
+                for p in gone_here:
+                    pt = UTCDateTime(p["time"]).datetime
+                    self.picks[tr.id] = [q for q in self.picks.get(tr.id, [])
+                                         if abs((q[0] - pt).total_seconds()) >= 1e-3]
+                    if not self.picks[tr.id]:
+                        self.picks.pop(tr.id, None)
+                    keep_lines = []
+                    for line, label in self.pick_lines.get(tr.id, []):
+                        lt = getattr(line, "_surfq_meta", {}).get("pick_time")
+                        if lt is not None and abs((lt - pt).total_seconds()) < 1e-3:
+                            for artist in (line, label):
+                                try:
+                                    artist.remove()
+                                except Exception:
+                                    pass
+                        else:
+                            keep_lines.append((line, label))
+                    if keep_lines:
+                        self.pick_lines[tr.id] = keep_lines
+                    else:
+                        self.pick_lines.pop(tr.id, None)
+                    self._pick_event.pop((tr.id, round(p["time"], 3)), None)
         # the same pick kept aside for a trace no longer shown (would come back on saving)
         gone = {self._pick_key(sta, p) for sta, p in removed}
         self._pick_archive = [a for a in self._pick_archive
@@ -2776,6 +2818,29 @@ class PlotProj:
             s_int, us = s_int + 1, us - 1_000_000
         t = UTCDateTime(int(d[:4]), int(d[4:6]), int(d[6:8]), int(hm[:-2]), int(hm[-2:]))
         return t + s_int + us * 1e-6
+
+    HORIZONTAL_COMPONENTS = ("N", "E", "1", "2", "X", "Y", "R", "T")
+
+    def _station_pick_targets(self, sta, comp, phase, time, traces=None):
+        """
+        Traces that show a pick. An S pick without component ('?', as in REAL /
+        ISP nll_input files) belongs to the station: it is shown on every horizontal
+        channel of the station (N/E, OBS 1/2 or X/Y, R/T) that contains its time.
+        Any other pick: the single trace chosen by _match_trace.
+        Returns (list of traces, shared) - shared=True when it is a station pick.
+        """
+        unknown = (comp or "?").strip() in ("", "?")
+        if unknown and str(phase or "").upper().startswith("S"):
+            pool = self.trace_list if traces is None else traces
+            t = UTCDateTime(time)
+            horiz = [tr for tr in pool
+                     if tr.stats.station == sta
+                     and tr.stats.channel[-1:].upper() in self.HORIZONTAL_COMPONENTS
+                     and tr.stats.starttime - 1.0 <= t <= tr.stats.endtime + 1.0]
+            if horiz:
+                return horiz, True
+        match = self._match_trace(sta, comp, phase, traces=traces, time=time)
+        return ([match] if match is not None else []), False
 
     def _match_trace(self, sta, comp, phase="?", traces=None, fallback=True, time=None):
         """
@@ -2947,30 +3012,37 @@ class PlotProj:
                     ev["stations"].add(sta)
                 self._pick_order.setdefault(self._pick_key(sta, entry), len(self._pick_order))
 
-                match = self._match_trace(sta, comp, phase, time=t)
-                if match is None:
+                targets, shared = self._station_pick_targets(sta, comp, phase, t)
+                if not targets:
                     # station not loaded (or no data at that time): keep the row, it is written back
                     unmatched += 1
                     extra = {"id": f"..{sta}.{comp}", "station": sta, "channel": comp, "entry": entry}
                     (ev["extra"] if is_event else unassociated_extra).append(extra)
                     continue
+                if shared:
+                    entry["station_pick"] = True  # shown on all horizontals, written once
 
-                if not hasattr(match.stats, "picks"):
-                    match.stats.picks = []
-                existing = next((p for p in match.stats.picks
-                                 if abs(p.get("time", -1e12) - t.timestamp) < 1e-3
-                                 and str(p.get("phase", "")).upper() == phase), None)
-                if existing is not None:
+                new_here = False
+                for match in targets:
+                    if not hasattr(match.stats, "picks"):
+                        match.stats.picks = []
+                    existing = next((p for p in match.stats.picks
+                                     if abs(p.get("time", -1e12) - t.timestamp) < 1e-3
+                                     and str(p.get("phase", "")).upper() == phase), None)
+                    if existing is not None:
+                        if is_event and not existing.get("event"):
+                            ev["entries"].append(existing)  # an already loaded pick can belong to this event
+                        continue
+                    copy = dict(entry) if shared else entry  # one entry per trace
+                    if is_event:
+                        ev["entries"].append(copy)  # 'event' label set once the event is final
+                    match.stats.picks.append(copy)
+                    self.picks.setdefault(match.id, []).append((t.datetime, phase, entry["amplitude"], pol_ui))
+                    new_here = True
+                if new_here:
+                    added += 1
+                else:
                     duplicated += 1
-                    if is_event and not existing.get("event"):
-                        ev["entries"].append(existing)  # an already loaded pick can belong to this event
-                    continue
-
-                if is_event:
-                    ev["entries"].append(entry)  # 'event' label set once the event is final
-                match.stats.picks.append(entry)
-                self.picks.setdefault(match.id, []).append((t.datetime, phase, entry["amplitude"], pol_ui))
-                added += 1
 
         # Event time = centroid of the P picks (all picks if there is no P)
         for ev in new_events:
