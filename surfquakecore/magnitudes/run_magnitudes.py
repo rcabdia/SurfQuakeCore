@@ -38,7 +38,9 @@ from surfquakecore.magnitudes.structures import SoursceSpecOptions, EventRecord
 from surfquakecore.magnitudes.source_inputs import (read_earth_model, describe_earth_model, read_mechanisms,
                                                     MechanismTable)
 from surfquakecore.magnitudes.ssp_setup_mod import configure, setup_logging
-from surfquakecore.magnitudes.ssp_wave_arrival_mod import set_hyp_takeoff_angles, clear_hyp_takeoff_angles
+from surfquakecore.magnitudes.ssp_wave_arrival_mod import (set_hyp_takeoff_angles, clear_hyp_takeoff_angles,
+                                                           set_hyp_pick_residuals, clear_hyp_pick_residuals,
+                                                           pick_key)
 from surfquakecore.magnitudes.ssp_process_traces_mod import process_traces
 from surfquakecore.project.surf_project import SurfProject
 
@@ -169,6 +171,19 @@ class Automag:
             angles[(pick.waveform_id.station_code, phase)] = float(angle)
         return angles
 
+    @staticmethod
+    def _hyp_pick_residuals(hyp_event):
+        """NonLinLoc residual (column Res) of every pick: {(station, phase, pick_key(time)): Res [s]}."""
+        picks = {p.resource_id: p for p in hyp_event.picks}
+        residuals = {}
+        for arrival in hyp_event.origins[0].arrivals:
+            pick = picks.get(arrival.pick_id)
+            phase = (arrival.phase or "").strip().upper()[:1]
+            if pick is None or phase not in ("P", "S") or arrival.time_residual is None:
+                continue
+            residuals[(pick.waveform_id.station_code, phase, pick_key(pick.time))] = float(arrival.time_residual)
+        return residuals
+
     def scan_folder(self):
         """NonLinLoc .hyp files -> list[EventRecord] (same naming as before)."""
         events, used_qml = [], set()
@@ -207,7 +222,8 @@ class Automag:
                                           latitude=o.latitude, longitude=o.longitude,
                                           depth_km=o.depth * 1E-3, qml_file=qml_file,
                                           strike=strike, dip=dip, rake=rake,
-                                          takeoff_angles=self._hyp_takeoff_angles(hyp_event)))
+                                          takeoff_angles=self._hyp_takeoff_angles(hyp_event),
+                                          pick_residuals=self._hyp_pick_residuals(hyp_event)))
         events.sort(key=lambda e: e.origin_time)
         return events
 
@@ -428,6 +444,8 @@ class Automag:
                 print(f"  takeoff angles for the radiation pattern: {source}")
             # hyp takeoff angles are only valid for this event
             set_hyp_takeoff_angles(ev.takeoff_angles)
+            # picks with |NonLinLoc Res| > p/s_arrival_tolerance -> theoretical arrival
+            set_hyp_pick_residuals(ev.pick_residuals)
             # SourceSpec plot modules keep per-run globals: start every event clean
             _reset_sourcespec_plot_state()
             try:
@@ -438,6 +456,7 @@ class Automag:
                       f"{type(error).__name__}: {error}. Please review the log file.")
             finally:
                 clear_hyp_takeoff_angles()
+                clear_hyp_pick_residuals()
                 # figures left open by a failed event would pile up in memory
                 plt.close('all')
 

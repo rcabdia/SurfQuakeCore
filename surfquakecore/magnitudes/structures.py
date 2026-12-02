@@ -48,6 +48,9 @@ class EventRecord:
     # NonLinLoc .hyp only: {(station_code, 'P'|'S'): takeoff angle (RDip, deg, 0 down / 180 up)}
     # None for the events file (takeoff angles then come from iasp91 / vp_tt, vs_tt)
     takeoff_angles: dict = None
+    # NonLinLoc .hyp only: {(station_code, 'P'|'S', pick time "%.3f" timestamp): residual Res [s]}
+    # a pick with |Res| > p/s_arrival_tolerance is replaced by the theoretical arrival
+    pick_residuals: dict = None
 
 
 # Example usage:

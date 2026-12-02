@@ -20,6 +20,13 @@ Modified for SurfQuakeCore (Roberto Cabieces), derived from SourceSpec 1.8:
       (or from vp_tt/vs_tt). Travel/arrival times are NOT affected: they
       keep the original logic (picks validated against the theoretical time).
       Without hyp angles (events file, station/phase missing) nothing changes.
+    - Picks: the P/S picks of the event file are used (upstream rejects them
+      when farther than p/s_arrival_tolerance from the iasp91 time, which
+      discarded good local/regional picks, mostly S). A pick is ignored only if
+      its NonLinLoc residual |Res| > p/s_arrival_tolerance (set with
+      set_hyp_pick_residuals()) or it is not physical (before the origin time,
+      S before P). Theoretical times are used when there is no valid pick
+      (e.g. events file, which has no picks).
 """
 import contextlib
 import logging
@@ -43,6 +50,27 @@ def set_hyp_takeoff_angles(angles):
 
 def clear_hyp_takeoff_angles():
     _HYP_TAKEOFF.clear()
+
+
+# NonLinLoc residual (column Res) of every pick of the event being processed:
+#   {(station_code, 'P' or 'S', pick_key(time)): residual [s]}
+# Set by Automag before each event and cleared afterwards (empty for an events file).
+_HYP_RESIDUAL = {}
+
+
+def pick_key(time):
+    """Key of a pick by its time, to the millisecond (the .hyp gives 1e-4 s)."""
+    return f"{float(time.timestamp):.3f}"
+
+
+def set_hyp_pick_residuals(residuals):
+    """Pick residuals (NonLinLoc Res) for the event about to be processed."""
+    _HYP_RESIDUAL.clear()
+    _HYP_RESIDUAL.update(residuals or {})
+
+
+def clear_hyp_pick_residuals():
+    _HYP_RESIDUAL.clear()
 
 
 def _wave_arrival_vel(trace, vel):
@@ -105,16 +133,35 @@ def _wave_arrival(trace, phase, config):
     return float(travel_time), float(takeoff_angle), method
 
 
-def _validate_pick(pick, theo_pick_time, tolerance, trace_id):
-    """Check if a pick is valid, i.e., close enough to theoretical one."""
-    if theo_pick_time is None:
-        return True
-    delta_t = pick.time - theo_pick_time
-    if abs(delta_t) > tolerance:  # seconds
+def _validate_pick(trace, pick, phase, tolerance):
+    """A pick of the event file is used unless:
+      - its NonLinLoc residual (Res, local model of the location) is above the
+        tolerance (p/s_arrival_tolerance), or
+      - it is not physical: before the origin time, or an S pick at/before the P
+        arrival of the trace (picked or theoretical, P is always done first).
+
+    Upstream SourceSpec rejects any pick farther than p/s_arrival_tolerance from the
+    iasp91 (or vp_tt/vs_tt) time. With local/regional picks located in a local model
+    that discarded good picks (above all S) and replaced them by the global-model time.
+    Note: NonLinLoc's Res already includes the station corrections (Tcorr).
+    """
+    res = _HYP_RESIDUAL.get((trace.stats.station, phase, pick_key(pick.time)))
+    if res is not None and abs(res) > tolerance:
         logger.warning(
-            f'{trace_id}: measured {pick.phase} pick time - theoretical time '
-            f'= {delta_t:.1f} s, above tolerance of {tolerance:.1f} s')
+            f'{trace.id}: {phase} pick with NonLinLoc residual {res:.2f} s '
+            f'(|Res| > {tolerance:.1f} s): ignored')
         return False
+    origin_time = trace.stats.event.hypocenter.origin_time
+    if origin_time is not None and pick.time <= origin_time:
+        logger.warning(f'{trace.id}: {phase} pick before the origin time: ignored')
+        return False
+    if phase == 'S' and 'P' in trace.stats.arrivals:
+        p_time = trace.stats.arrivals['P'][1]
+        if pick.time <= p_time:
+            logger.warning(
+                f'{trace.id}: S pick {pick.time - p_time:.1f} s before the P arrival '
+                f'({trace.stats.arrivals["P"][0]}): ignored')
+            return False
     return True
 
 
@@ -140,12 +187,29 @@ def _travel_time_from_pick(trace, pick_time):
 
 
 def _find_picks(trace, phase, theo_pick_time, tolerance):
-    """Search for valid picks in trace stats. Return pick time if found."""
-    for pick in (p for p in trace.stats.picks if p.phase.upper() == phase):
-        if _validate_pick(pick, theo_pick_time, tolerance, trace.id):
-            trace.stats.arrivals[phase] = (phase, pick.time)
-            return pick.time
-    return None
+    """Pick time of `phase` for this trace, or None if the event file has no valid pick.
+
+    Several picks of the same phase (e.g. P read on HHZ and on HHN, copied to the three
+    components) -> the one closest to the theoretical time, or the earliest one.
+    The tolerance only produces a warning: the pick is used anyway.
+    """
+    picks = [p for p in trace.stats.picks
+             if (p.phase or '').upper() == phase and _validate_pick(trace, p, phase, tolerance)]
+    if not picks:
+        return None
+    if theo_pick_time is not None:
+        pick = min(picks, key=lambda p: abs(p.time - theo_pick_time))
+        delta_t = pick.time - theo_pick_time
+        has_res = (trace.stats.station, phase, pick_key(pick.time)) in _HYP_RESIDUAL
+        if abs(delta_t) > tolerance and not has_res:
+            # no NonLinLoc residual to judge it (e.g. QuakeML without arrivals): only warn
+            logger.warning(
+                f'{trace.id}: {phase} pick - theoretical time = {delta_t:.1f} s '
+                f'(above {tolerance:.1f} s): pick used anyway')
+    else:
+        pick = min(picks, key=lambda p: p.time)
+    trace.stats.arrivals[phase] = (phase, pick.time)
+    return pick.time
 
 
 def add_arrival_to_trace(trace, phase, config):
@@ -153,8 +217,8 @@ def add_arrival_to_trace(trace, phase, config):
     Add arrival time, travel time and takeoff angle to trace for the
     given phase.
 
-    Uses the theoretical arrival time if no pick is available
-    or if the pick is too different from the theoretical arrival.
+    Uses the pick of the event file whenever there is one (see _validate_pick);
+    the theoretical arrival time only if there is no valid pick.
     """
     tolerance = (
         config.p_arrival_tolerance
