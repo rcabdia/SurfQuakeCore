@@ -30,6 +30,9 @@ from sourcespec.ssp_plot_stacked_spectra import plot_stacked_spectra
 from sourcespec.ssp_plot_params_stats import box_plots
 from sourcespec.ssp_plot_stations import plot_stations
 from sourcespec.ssp_html_report import html_report
+import sourcespec.ssp_plot_traces as _ssp_plot_traces
+import sourcespec.ssp_plot_spectra as _ssp_plot_spectra
+import matplotlib.pyplot as plt
 
 from surfquakecore.magnitudes.structures import SoursceSpecOptions, EventRecord
 from surfquakecore.magnitudes.source_inputs import (read_earth_model, describe_earth_model, read_mechanisms,
@@ -38,6 +41,26 @@ from surfquakecore.magnitudes.ssp_setup_mod import configure, setup_logging
 from surfquakecore.magnitudes.ssp_wave_arrival_mod import set_hyp_takeoff_angles, clear_hyp_takeoff_angles
 from surfquakecore.magnitudes.ssp_process_traces_mod import process_traces
 from surfquakecore.project.surf_project import SurfProject
+
+
+def _reset_sourcespec_plot_state():
+    """Reset the module-level plot state of SourceSpec before each event.
+
+    SourceSpec is written to run one event per process: ssp_plot_traces and ssp_plot_spectra keep,
+    as module globals, the list of figures already saved (by figure number / "<plottype>_<n>"),
+    the bounding box of the first figure and the text positions. Automag runs every event in the
+    same process, so without this reset the figure numbers saved for one event are skipped for the
+    next ones (no traces/spectra plots, or only the extra pages), and the bounding box of the
+    first event is reused for all the others.
+    """
+    if hasattr(_ssp_plot_traces, "SAVED_FIGURE_NUMBERS"):
+        _ssp_plot_traces.SAVED_FIGURE_NUMBERS.clear()
+    if hasattr(_ssp_plot_spectra, "SAVED_FIGURE_CODES"):
+        _ssp_plot_spectra.SAVED_FIGURE_CODES.clear()
+    for module in (_ssp_plot_traces, _ssp_plot_spectra):
+        for name in ("BBOX", "STATION_TEXT_YPOS", "SNRATIO_TEXT_YPOS"):
+            if hasattr(module, name):
+                setattr(module, name, None)
 
 
 class Automag:
@@ -405,6 +428,8 @@ class Automag:
                 print(f"  takeoff angles for the radiation pattern: {source}")
             # hyp takeoff angles are only valid for this event
             set_hyp_takeoff_angles(ev.takeoff_angles)
+            # SourceSpec plot modules keep per-run globals: start every event clean
+            _reset_sourcespec_plot_state()
             try:
                 self.__run_core_source(ev)
             # SystemExit: sourcespec modules (unmodified) call ssp_exit() -> sys.exit()
@@ -413,6 +438,8 @@ class Automag:
                       f"{type(error).__name__}: {error}. Please review the log file.")
             finally:
                 clear_hyp_takeoff_angles()
+                # figures left open by a failed event would pile up in memory
+                plt.close('all')
 
         self.rename_folders()
 

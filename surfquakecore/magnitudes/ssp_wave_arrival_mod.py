@@ -60,8 +60,14 @@ def _wave_arrival_taup(trace, phase):
     """Travel time and takeoff angle using taup."""
     phase_list = [phase.lower(), phase]
     hypo_depth = trace.stats.event.hypocenter.depth.value_in_km
+    # taup does not accept sources above the surface (e.g. NonLinLoc depths < 0,
+    # measured from sea level). Use 0 km for the taup call only.
+    # Never overwrite trace.stats.event.hypocenter.depth here: the event object
+    # is shared by all the traces, and upstream SourceSpec 1.8 replaced the
+    # SSPDepth object with a float, so every following trace failed with
+    # "'float' object has no attribute 'value_in_km'" -> "No traces left!".
     kwargs = {
-        'source_depth_in_km': hypo_depth,
+        'source_depth_in_km': max(hypo_depth, 0.),
         'distance_in_degree': trace.stats.gcarc,
         'phase_list': phase_list
     }
@@ -69,7 +75,6 @@ def _wave_arrival_taup(trace, phase):
         try:
             arrivals = model.get_travel_times(**kwargs)
         except Exception:
-            trace.stats.event.hypocenter.depth = 0.
             kwargs['source_depth_in_km'] = 0.
             arrivals = model.get_travel_times(**kwargs)
         for w in warns:
