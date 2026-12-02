@@ -7,7 +7,6 @@
 # --------------------------------------------------------------------
 
 from dataclasses import dataclass
-
 from surfquakecore.utils import BaseDataClass
 
 
@@ -52,6 +51,9 @@ class EllipticityOutput(BaseDataClass):
     semi: bool = False                  # azi_dopm columns: + semi-axes vectors
     zwout: bool = False                 # azi_dopm columns: + measured zdeg / wdeg
     plot: bool = False                  # H/V curve per station (png)
+    plot_x: str = "frequency"           # x axis of the plot: frequency [Hz] or period [s]
+    plot_xscale: str = "log"            # log or linear
+    plot_yscale: str = "log"            # log or linear (H/V from noise is skewed: log suits it)
 
 
 @dataclass

@@ -1,4 +1,6 @@
+import io
 import os
+import re
 import numpy as np
 import datetime
 import pandas as pd
@@ -88,13 +90,34 @@ class ConversionUtils:
                 if pick_file.lower().endswith(".csv"):
                     ConversionUtils._add_csv_picks(info, pd.read_csv(pick_file))
                 else:
-                    df = pd.read_csv(pick_file, sep=r"\s+")
+                    df = pd.read_csv(io.StringIO(ConversionUtils._clean_pick_text(pick_file)), sep=r"\s+")
                     if "Hourmin" in df.columns and "Hour_min" not in df.columns:
                         df = df.rename(columns={"Hourmin": "Hour_min"})
                     ConversionUtils._add_nll_picks(info, df)
             except Exception:
                 continue  # not a pick file
         return info
+
+    @staticmethod
+    def _clean_pick_text(pick_file):
+        """
+        Text of a NonLinLoc-style pick file as one table: removes the 'Event_X' lines and blank lines
+        between events (nll_input.txt of REAL, output of the coincidence trigger) and the header
+        repeated in every event, keeping only the first header.
+        """
+        lines, header = [], None
+        with open(pick_file, "r") as f:
+            for line in f:
+                text = line.strip()
+                if not text or re.match(r"^event", text, flags=re.IGNORECASE):
+                    continue
+                if text.startswith("Station_name"):
+                    if header is None:
+                        header = line
+                        lines.append(line)
+                    continue
+                lines.append(line)
+        return "".join(lines)
 
     @staticmethod
     def _add_nll_picks(info, df):
@@ -193,6 +216,8 @@ class ConversionUtils:
 
         with open(nllfile, 'w') as g:
             for i in np.arange(0, len(data_save)):
+                # Event_X line before every event, as in the output of the coincidence trigger
+                g.write(f"Event_{i + 1}\n")
                 g.write("Station_name\tInstrument\tComponent\tP_phase_onset\tP_phase_descriptor\tFirst_Motion\tDate\t"
                         "Hourmin\t""Seconds\tGAU\tErr\tCoda_duration\tAmplitude\tPeriod\n")
 

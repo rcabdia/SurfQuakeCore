@@ -232,6 +232,13 @@ class Ellipticity:
             raise ValueError("[DOP] wlen must be >= 1 and nflen >= 0")
         if d.cycle <= 0.01 and d.nocyc <= 0 and d.mocyc == 0:
             raise ValueError("[DOP] give cycle > 0, or nocyc / mocyc")
+        o = self.config.output
+        o.plot_x, o.plot_xscale, o.plot_yscale = (str(v).strip().lower() for v in
+                                                  (o.plot_x, o.plot_xscale, o.plot_yscale))
+        if o.plot_x not in ("frequency", "period"):
+            raise ValueError("[Output] plot_x must be frequency or period")
+        if o.plot_xscale not in ("log", "linear") or o.plot_yscale not in ("log", "linear"):
+            raise ValueError("[Output] plot_xscale and plot_yscale must be log or linear")
 
     # ----------------------------------------------------------------------------
     def _read(self, files):
@@ -314,34 +321,112 @@ class Ellipticity:
 
     def write_curves(self):
         curves = {}
+        o = self.config.output
         for sid, pools in self._hv_pool.items():
-            c = hv_statistics(self.ref_freq, [np.concatenate(p) if p else [] for p in pools])
+            values = [np.concatenate(p) if p else np.empty(0) for p in pools]
+            c = hv_statistics(self.ref_freq, values)
             curves[sid] = c
             path = os.path.join(self.output_folder, f"{sid}.hv.txt")
             np.savetxt(path, np.c_[c["freq"], c["n"], c["median"], c["p16"], c["p84"]],
                        fmt="%14.8f %8d %12.6f %12.6f %12.6f",
                        header="freq[Hz] n median_HV p16_HV p84_HV")
-            if self.config.output.plot:
-                self.plot_curve(sid, c, os.path.join(self.output_folder, f"{sid}.hv.png"))
+            if o.plot:
+                self.plot_curve(sid, c, os.path.join(self.output_folder, f"{sid}.hv.png"),
+                                values=values, x_axis=o.plot_x, xscale=o.plot_xscale,
+                                yscale=o.plot_yscale, dopm=self.config.band.dopm)
         print(f"[INFO] H/V curves written for {len(curves)} stations in {self.output_folder}")
         return curves
 
+    # frequencies with fewer H/V values are not plotted (their median is not meaningful)
+    PLOT_MIN_POINTS = 5
+    # grey cloud: at most this many H/V values per frequency (random, reproducible subset)
+    PLOT_MAX_CLOUD = 400
+
     @staticmethod
-    def plot_curve(sid, c, path):
+    def _plain_log_ticks(axes):
+        """Log axes labelled 0.02, 0.05, 0.1, 0.2 ... instead of only the powers of ten."""
+        from matplotlib.ticker import FuncFormatter, LogLocator, NullFormatter
+        for axis in axes:
+            axis.set_major_locator(LogLocator(base=10, subs=(1.0, 2.0, 5.0)))
+            axis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
+            axis.set_minor_formatter(NullFormatter())
+
+    @staticmethod
+    def plot_curve(sid, c, path, values=None, x_axis="frequency", xscale="log", yscale="log",
+                   dopm=None):
+        """
+        H/V curve of one station.
+
+        c       : dict(freq, n, median, p16, p84) from hv_statistics
+        values  : optional list (one array per frequency) of every measured H/V -> grey cloud
+        x_axis  : "frequency" [Hz] or "period" [s];  xscale / yscale : "log" or "linear"
+        """
         import matplotlib
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
-        fig, ax = plt.subplots(figsize=(7, 4.5))
-        ok = c["n"] > 0
-        ax.fill_between(c["freq"][ok], c["p16"][ok], c["p84"][ok], alpha=0.3, label="16-84 %")
-        ax.plot(c["freq"][ok], c["median"][ok], "k.-", label="median")
-        ax.set_xscale("log")
-        ax.set_yscale("log")
-        ax.set_xlabel("Frequency [Hz]")
+
+        period = x_axis == "period"
+        ok = c["n"] >= Ellipticity.PLOT_MIN_POINTS
+        if period:
+            ok &= c["freq"] > 0
+        fig, ax = plt.subplots(figsize=(7.5, 4.6))
+
+        if not ok.any():
+            ax.text(0.5, 0.5, f"no frequency with >= {Ellipticity.PLOT_MIN_POINTS} H/V values",
+                    ha="center", va="center", transform=ax.transAxes)
+        else:
+            f = c["freq"][ok]
+            x = 1.0 / f if period else f
+            med, lo, hi = c["median"][ok], c["p16"][ok], c["p84"][ok]
+
+            # every measured H/V (subsampled), behind the statistics
+            if values is not None:
+                rng = np.random.default_rng(0)
+                for xj, v in zip(x, [values[j] for j in np.nonzero(ok)[0]]):
+                    v = np.asarray(v, float)
+                    v = v[np.isfinite(v) & (v > 0)]
+                    if v.size > Ellipticity.PLOT_MAX_CLOUD:
+                        v = rng.choice(v, Ellipticity.PLOT_MAX_CLOUD, replace=False)
+                    ax.plot(np.full(v.size, xj), v, ".", color="0.6", ms=2, alpha=0.35,
+                            zorder=1, rasterized=True)
+
+            order = np.argsort(x)
+            x, med, lo, hi = x[order], med[order], lo[order], hi[order]
+            ax.errorbar(x, med, yerr=[med - lo, hi - med], fmt="o-", color="C0", ms=4,
+                        lw=1.5, elinewidth=1, capsize=3, zorder=3, label="median (16-84 %)")
+            # the outliers of the grey cloud must not squash the curve: fit the axis to the bars
+            ymin, ymax = np.nanmin(lo), np.nanmax(hi)
+            if yscale == "log":
+                ax.set_ylim(ymin / 2.0, ymax * 2.0)
+            else:
+                ax.set_ylim(0.0, ymax * 1.4)
+            n_total = int(np.sum(c["n"]))
+            title = f"{n_total} H/V values" + (f", DOP > {dopm:g}" if dopm is not None else "")
+            ax.legend(loc="best", frameon=False, title=title, title_fontsize=8, fontsize=9)
+
+        ax.set_xscale(xscale)
+        ax.set_yscale(yscale)
+        ax.set_xlabel("Period [s]" if period else "Frequency [Hz]")
         ax.set_ylabel("H/V (Rayleigh ellipticity)")
-        ax.set_title(sid)
-        ax.grid(True, which="both", alpha=0.3)
-        ax.legend()
+        if yscale == "linear":
+            ax.axhline(1.0, color="0.3", lw=0.8, ls="--", zorder=2)
+        axes = []           # log axes that get plain-number tick labels
+        if xscale == "log":
+            axes.append(ax.xaxis)
+        if yscale == "log":
+            axes.append(ax.yaxis)
+        # the other quantity on the top axis (log only: 1/x is not readable on a linear axis)
+        if xscale == "log" and ok.any():
+            top = ax.secondary_xaxis("top", functions=(lambda v: 1.0 / np.maximum(v, 1e-12),
+                                                       lambda v: 1.0 / np.maximum(v, 1e-12)))
+            top.set_xlabel("Frequency [Hz]" if period else "Period [s]")
+            axes.append(top.xaxis)
+        Ellipticity._plain_log_ticks(axes)
+
+        fig.suptitle(sid, fontsize=11)
+        ax.grid(True, which="major", alpha=0.35)
+        ax.grid(True, which="minor", alpha=0.12)
         fig.tight_layout()
-        fig.savefig(path, dpi=150)
+        fig.savefig(path, dpi=200)
         plt.close(fig)
+        return path
