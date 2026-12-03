@@ -15,11 +15,11 @@ Modified for SurfQuakeCore (Roberto Cabieces), derived from SourceSpec 1.8:
       so a second event recorded at the same station would silently reuse
       the arrival times of the first one.
     - Takeoff angles: if the event comes from a NonLinLoc .hyp file, the
-      per-station takeoff angle (column RDip) can be given with
-      set_hyp_takeoff_angles(); it replaces the angle computed from iasp91
-      (or from vp_tt/vs_tt). Travel/arrival times are NOT affected: they
-      keep the original logic (picks validated against the theoretical time).
-      Without hyp angles (events file, station/phase missing) nothing changes.
+      per-pick takeoff angle (column RDip) can be given with
+      set_hyp_takeoff_angles(); the angle of the pick chosen for the arrival
+      replaces the one computed from iasp91 (or from vp_tt/vs_tt). With no
+      valid pick (theoretical arrival), no hyp angles (events file) or no
+      reliable RDip (RQual 0) the global-model angle is kept.
     - Picks: the P/S picks of the event file are used (upstream rejects them
       when farther than p/s_arrival_tolerance from the iasp91 time, which
       discarded good local/regional picks, mostly S). A pick is ignored only if
@@ -27,6 +27,9 @@ Modified for SurfQuakeCore (Roberto Cabieces), derived from SourceSpec 1.8:
       set_hyp_pick_residuals()) or it is not physical (before the origin time,
       S before P). Theoretical times are used when there is no valid pick
       (e.g. events file, which has no picks).
+    - Zero weight: a station with any P or S pick of weight 0 in the NonLinLoc
+      .hyp (set_hyp_zero_weight_stations()) is not used: add_arrival_to_trace
+      raises and process_traces skips its traces.
 """
 import contextlib
 import logging
@@ -37,7 +40,9 @@ model = TauPyModel(model='iasp91')
 logger = logging.getLogger(__name__.rsplit('.', maxsplit=1)[-1])
 
 # Takeoff angles of the event being processed, from the NonLinLoc .hyp:
-#   {(station_code, 'P' or 'S'): takeoff angle in degrees (0 down, 180 up)}
+#   {(station_code, 'P' or 'S', pick_key(time)): takeoff angle in degrees (0 down, 180 up)}
+# The angle used is the one of the pick chosen for the arrival (see _find_picks);
+# with no valid pick (theoretical arrival) the global-model angle is kept.
 # Set by Automag before each event and cleared afterwards.
 _HYP_TAKEOFF = {}
 
@@ -71,6 +76,22 @@ def set_hyp_pick_residuals(residuals):
 
 def clear_hyp_pick_residuals():
     _HYP_RESIDUAL.clear()
+
+
+# Stations with at least one P or S pick of weight 0 in the NonLinLoc .hyp of the event
+# being processed: their traces are skipped (not used for the source parameters).
+# Set by Automag before each event and cleared afterwards (empty for an events file).
+_HYP_ZERO_WEIGHT = set()
+
+
+def set_hyp_zero_weight_stations(stations):
+    """Stations whose waveforms must not be used for the event about to be processed."""
+    _HYP_ZERO_WEIGHT.clear()
+    _HYP_ZERO_WEIGHT.update(stations or ())
+
+
+def clear_hyp_zero_weight_stations():
+    _HYP_ZERO_WEIGHT.clear()
 
 
 def _wave_arrival_vel(trace, vel):
@@ -220,6 +241,11 @@ def add_arrival_to_trace(trace, phase, config):
     Uses the pick of the event file whenever there is one (see _validate_pick);
     the theoretical arrival time only if there is no valid pick.
     """
+    if trace.stats.station in _HYP_ZERO_WEIGHT:
+        # process_traces catches it and skips this trace id
+        raise ValueError(
+            f'{trace.id}: pick with weight 0 in the NonLinLoc .hyp: '
+            'station not used')
     tolerance = (
         config.p_arrival_tolerance
         if phase == 'P' else
@@ -228,12 +254,7 @@ def add_arrival_to_trace(trace, phase, config):
     trst = trace.stats
     # Always compute travel_time and takeoff_angle (no cache, see header)
     travel_time, takeoff_angle, method = _wave_arrival(trace, phase, config)
-    hyp_angle = _HYP_TAKEOFF.get((trace.stats.station, phase))
-    if hyp_angle is not None:
-        takeoff_angle = float(hyp_angle)
-        takeoff_method = 'NonLinLoc hyp (RDip)'
-    else:
-        takeoff_method = method
+    takeoff_method = method
     theo_pick_time = _get_theo_pick_time(trace, travel_time)
     pick_time = _find_picks(trace, phase, theo_pick_time, tolerance)
     if pick_time is not None:
@@ -241,6 +262,12 @@ def add_arrival_to_trace(trace, phase, config):
         travel_time = \
             _travel_time_from_pick(trace, pick_time) or travel_time
         pick_phase = phase
+        # NonLinLoc RDip of the very pick that sets the arrival
+        hyp_angle = _HYP_TAKEOFF.get(
+            (trace.stats.station, phase, pick_key(pick_time)))
+        if hyp_angle is not None:
+            takeoff_angle = float(hyp_angle)
+            takeoff_method = 'NonLinLoc hyp (RDip)'
     else:
         logger.info(f'{trace.id}: no {phase} pick found')
         if theo_pick_time is None:
@@ -257,3 +284,4 @@ def add_arrival_to_trace(trace, phase, config):
     trst.arrivals[phase] = (pick_phase, pick_time)
     trst.travel_times[phase] = travel_time
     trst.takeoff_angles[phase] = takeoff_angle
+

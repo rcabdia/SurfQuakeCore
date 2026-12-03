@@ -40,7 +40,8 @@ from surfquakecore.magnitudes.source_inputs import (read_earth_model, describe_e
 from surfquakecore.magnitudes.ssp_setup_mod import configure, setup_logging
 from surfquakecore.magnitudes.ssp_wave_arrival_mod import (set_hyp_takeoff_angles, clear_hyp_takeoff_angles,
                                                            set_hyp_pick_residuals, clear_hyp_pick_residuals,
-                                                           pick_key)
+                                                           set_hyp_zero_weight_stations,
+                                                           clear_hyp_zero_weight_stations, pick_key)
 from surfquakecore.magnitudes.ssp_process_traces_mod import process_traces
 from surfquakecore.project.surf_project import SurfProject
 
@@ -156,7 +157,10 @@ class Automag:
 
     @staticmethod
     def _hyp_takeoff_angles(hyp_event):
-        """Takeoff angle per (station, phase) from the NonLinLoc RDip column (0 down, 180 up)."""
+        """Takeoff angle of every pick from the NonLinLoc RDip column (0 down, 180 up):
+        {(station, phase, pick_key(time)): angle}. Keyed by pick, like the residuals, so that the
+        angle used is the one of the pick that sets the arrival (a station can have several P or S
+        lines: P read on several components, Pg and Pn, ...)."""
         picks = {p.resource_id: p for p in hyp_event.picks}
         angles = {}
         origin = hyp_event.origins[0]
@@ -168,7 +172,7 @@ class Automag:
                 continue
             if not 0.0 <= angle <= 180.0:  # NonLinLoc writes invalid angles as -1 or similar
                 continue
-            angles[(pick.waveform_id.station_code, phase)] = float(angle)
+            angles[(pick.waveform_id.station_code, phase, pick_key(pick.time))] = float(angle)
         return angles
 
     @staticmethod
@@ -183,6 +187,24 @@ class Automag:
                 continue
             residuals[(pick.waveform_id.station_code, phase, pick_key(pick.time))] = float(arrival.time_residual)
         return residuals
+
+    @staticmethod
+    def _hyp_zero_weight_stations(hyp_event):
+        """Stations with at least one P or S pick of weight 0 in the .hyp (column Weight).
+
+        NonLinLoc gives weight 0 to the picks it did not use for the location; the waveforms of
+        those stations are not used to estimate source parameters.
+        """
+        picks = {p.resource_id: p for p in hyp_event.picks}
+        stations = set()
+        for arrival in hyp_event.origins[0].arrivals:
+            pick = picks.get(arrival.pick_id)
+            phase = (arrival.phase or "").strip().upper()[:1]
+            if pick is None or phase not in ("P", "S") or arrival.time_weight is None:
+                continue
+            if float(arrival.time_weight) <= 0.0:
+                stations.add(pick.waveform_id.station_code)
+        return stations
 
     def scan_folder(self):
         """NonLinLoc .hyp files -> list[EventRecord] (same naming as before)."""
@@ -223,7 +245,8 @@ class Automag:
                                           depth_km=o.depth * 1E-3, qml_file=qml_file,
                                           strike=strike, dip=dip, rake=rake,
                                           takeoff_angles=self._hyp_takeoff_angles(hyp_event),
-                                          pick_residuals=self._hyp_pick_residuals(hyp_event)))
+                                          pick_residuals=self._hyp_pick_residuals(hyp_event),
+                                          zero_weight_stations=self._hyp_zero_weight_stations(hyp_event)))
         events.sort(key=lambda e: e.origin_time)
         return events
 
@@ -439,13 +462,18 @@ class Automag:
             print(f"  {len(files)} waveform files overlap the event window")
 
             if ev.strike is not None:
-                source = (f"NonLinLoc hyp (RDip, {len(ev.takeoff_angles)} station/phase values)"
+                source = (f"NonLinLoc hyp (RDip, {len(ev.takeoff_angles)} pick values)"
                           if ev.takeoff_angles else "global model (iasp91 / vp_tt, vs_tt)")
                 print(f"  takeoff angles for the radiation pattern: {source}")
             # hyp takeoff angles are only valid for this event
             set_hyp_takeoff_angles(ev.takeoff_angles)
             # picks with |NonLinLoc Res| > p/s_arrival_tolerance -> theoretical arrival
             set_hyp_pick_residuals(ev.pick_residuals)
+            # stations with a weight-0 pick in the .hyp -> their waveforms are skipped
+            set_hyp_zero_weight_stations(ev.zero_weight_stations)
+            if ev.zero_weight_stations:
+                print(f"  stations skipped (pick with NonLinLoc weight 0): "
+                      f"{', '.join(sorted(ev.zero_weight_stations))}")
             # SourceSpec plot modules keep per-run globals: start every event clean
             _reset_sourcespec_plot_state()
             try:
@@ -457,6 +485,7 @@ class Automag:
             finally:
                 clear_hyp_takeoff_angles()
                 clear_hyp_pick_residuals()
+                clear_hyp_zero_weight_stations()
                 # figures left open by a failed event would pile up in memory
                 plt.close('all')
 

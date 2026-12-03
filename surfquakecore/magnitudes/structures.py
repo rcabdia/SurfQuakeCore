@@ -51,6 +51,9 @@ class EventRecord:
     # NonLinLoc .hyp only: {(station_code, 'P'|'S', pick time "%.3f" timestamp): residual Res [s]}
     # a pick with |Res| > p/s_arrival_tolerance is replaced by the theoretical arrival
     pick_residuals: dict = None
+    # NonLinLoc .hyp only: stations with at least one P or S pick of weight 0 (column Weight);
+    # their waveforms are not used to estimate source parameters
+    zero_weight_stations: set = None
 
 
 # Example usage:
