@@ -383,7 +383,9 @@ class BuildMTIConfigs:
         if self.catalog is not None:
             for i, ev in enumerate(self.catalog):
                 # fm = FocalMechanism()
-                for origin in ev.origins:
+                # only the hypocenter (preferred origin): the catalog can also hold the MTI centroid
+                origin = ev.preferred_origin() or (ev.origins[0] if len(ev.origins) > 0 else None)
+                for origin in ([origin] if origin is not None else []):
                     config = configparser.ConfigParser()
                     lat = origin.latitude
                     lon = origin.longitude
@@ -396,15 +398,13 @@ class BuildMTIConfigs:
                     config.set('ORIGIN', 'LATITUDE', str(lat))
                     config.set('ORIGIN', 'LONGITUDE', str(lon))
                     config.set('ORIGIN', 'DEPTH_KM', str(depth))
-                    if len(ev.magnitudes) > 0:
-                        for magnitude in ev.magnitudes:
-                            mag_type = magnitude.magnitude_type
-                            if mag_type == "Mw":
-                                mag = magnitude.mag
-                            else:
-                                mag = 3.0
-                    else:
-                        mag = 3.0
+                    # first valid Mw of the event, otherwise 3.0
+                    mag = 3.0
+                    for magnitude in ev.magnitudes:
+                        if magnitude.magnitude_type == "Mw" and magnitude.mag is not None \
+                                and np.isfinite(magnitude.mag):
+                            mag = magnitude.mag
+                            break
                     config.set('ORIGIN', 'MAGNITUDE', str(mag))
 
                     config.add_section('STATIONS_AND_CHANNELS')

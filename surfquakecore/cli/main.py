@@ -1618,31 +1618,48 @@ def _csv2xml():
 
 
 def _buildcatalog():
-    from surfquakecore.utils.manage_catalog import BuildCatalog, WriteCatalog
+    from surfquakecore.utils.manage_catalog import (BuildCatalog, WriteCatalog, CATALOG_PICKLE, CATALOG_LOG,
+                                                    CATALOG_QUAKEML)
 
     arg_parse = ArgumentParser(
-        prog=f"{__entry_point_name} Convert CSV file to stations.xml",
+        prog=f"{__entry_point_name} buildcatalog",
         description="Build a seismic event catalog by combining SurfQuake outputs.",
         formatter_class=RawDescriptionHelpFormatter,
         epilog="""
     Overview:
-        The `buildcatalog` tool combines results from SurfQuake modules (e.g., event picks, MTI, and source parameters)
-        into a unified ObsPy-compatible catalog that can be exported to various formats.
+        The `buildcatalog` tool joins the results of the SurfQuake modules into one ObsPy / QuakeML catalog:
+            locate   -> hypocenters, arrivals and picks (*.hyp files, required)
+            source   -> ML and Mw (source summary)
+            mti      -> moment tensor, centroid and Mw (summary_mti.txt)
+            focmec   -> first-polarity focal mechanism (focmec_catalog.txt)
+
+        Each summary row is matched to the hypocenter with the closest origin time within the tolerance (-t).
+        When an event has a moment tensor and a first-polarity mechanism, the moment tensor is the preferred one.
+        Preferred magnitude: Mw (MTI) > Mw (source) > ML (source).
+
+    Output (in the output folder):
+        catalog.xml        QuakeML catalog (self-contained, input of the map plot)
+        catalog_obj.pkl    ObsPy Catalog object
+        catalog_surf.txt   readable catalog: one line per event, then one block per event
+        buildcatalog.log   everything done: files read or skipped, matches, rows matched to no event
+        catalog.<ext>      only if -f asks for a format other than QuakeML
 
     Usage Example:
         surfquake buildcatalog \\
-            -e ./events_folder \\
-            -s ./source_summary.csv \\
-            -m ./mti_summary.csv \\
-            -f quakeml \\
-            -o ./final_catalog
+            -e ./loc_folder \\
+            -s ./source_summary.txt \\
+            -m ./summary_mti.txt \\
+            -p ./focmec_catalog.txt \\
+            -o ./catalog
 
     Key Arguments:
-        -e, --event_folder       Folder containing individual event XML or pick files
-        -s, --source_summary     CSV file summarizing source parameter results
-        -m, --mti_summary        CSV file summarizing MTI results
-        -f, --format             Output catalog format (e.g., quakeml, nordic, sc3ml, etc.)
-        -o, --output_dir         Directory to write the resulting catalog file
+        -e, --path_event_files_folder   Folder with the NonLinLoc *.hyp files (searched recursively)
+        -s, --path_source_summary_file  [OPTIONAL] Summary of the source module (';' separated)
+        -m, --path_mti_summary_file     [OPTIONAL] summary_mti.txt of the mti module
+        -p, --path_focmec_catalog       [OPTIONAL] focmec_catalog.txt of the focmec module
+        -t, --time_tolerance            [OPTIONAL] Max. seconds between origin time and date_id (default 2.0)
+        -f, --catalog_format            [OPTIONAL] Extra output format (e.g. NORDIC, SC3ML); QuakeML is always written
+        -o, --path_to_output_folder     Output folder
 
     Documentation:
         https://projectisp.github.io/surfquaketutorial.github.io/utils/
@@ -1651,46 +1668,55 @@ def _buildcatalog():
     """
     )
 
-    arg_parse.add_argument("-e", "--path_event_files_folder", help="Folder where are places your *hyp files", type=str,
-                           required=True)
+    arg_parse.add_argument("-e", "--path_event_files_folder", help="Folder with the NonLinLoc *.hyp files",
+                           type=str, required=True)
 
-    arg_parse.add_argument("-s", "--path_source_summary_file", help='Path to the file containing '
-                                                                    'the source spectrum results, source_summary.txt',
+    arg_parse.add_argument("-s", "--path_source_summary_file", help="Summary file of the source module",
                            type=str, required=False, default=None)
 
-    arg_parse.add_argument("-m", "--path_mti_summary_file", help="Path to the file containing the "
-                                                                 "moment tensor results, summary_mti.txt",
+    arg_parse.add_argument("-m", "--path_mti_summary_file", help="summary_mti.txt of the mti module",
                            type=str, required=False, default=None)
 
-    arg_parse.add_argument("-f", "--catalog_format", help="catalog format, default QUAKEML", type=str, required=False,
+    arg_parse.add_argument("-p", "--path_focmec_catalog", help="focmec_catalog.txt of the focmec module "
+                                                               "(first-polarity focal mechanisms)",
+                           type=str, required=False, default=None)
+
+    arg_parse.add_argument("-t", "--time_tolerance", help="Maximum seconds between the hypocenter origin time and "
+                                                          "the date_id of a summary row (default 2.0)",
+                           type=float, required=False, default=2.0)
+
+    arg_parse.add_argument("-f", "--catalog_format", help="Extra catalog format; QuakeML (catalog.xml) is always "
+                                                          "written. Default QUAKEML", type=str, required=False,
                            default="QUAKEML")
 
-    arg_parse.add_argument("-o", "--path_to_output_folder", help="Path to the ouput folder, where catalog "
-                                                                 "will be saved", type=str, required=True)
+    arg_parse.add_argument("-o", "--path_to_output_folder", help="Output folder", type=str, required=True)
 
     parsed_args = arg_parse.parse_args()
-    print(parsed_args)
+    output_folder = make_abs(parsed_args.path_to_output_folder)
 
-    if os.path.isdir(make_abs(parsed_args.path_to_output_folder)):
-        pass
-    else:
-        try:
-            os.makedirs(make_abs(parsed_args.path_to_output_folder))
-        except Exception as error:
-            print("An exception occurred:", error)
+    try:
+        bc = BuildCatalog(loc_folder=make_abs(parsed_args.path_event_files_folder),
+                          source_summary_file=make_abs(parsed_args.path_source_summary_file),
+                          mti_summary_file=make_abs(parsed_args.path_mti_summary_file),
+                          focmec_catalog_file=make_abs(parsed_args.path_focmec_catalog),
+                          output_path=output_folder,
+                          time_tolerance=parsed_args.time_tolerance,
+                          format=parsed_args.catalog_format)
+    except (FileNotFoundError, ValueError) as error:
+        print(f"buildcatalog: {error}")
+        sys.exit(1)
 
-    catalog_path_pkl = os.path.join(make_abs(parsed_args.path_to_output_folder), "catalog_obj.pkl")
-    catalog_path_surf = os.path.join(make_abs(parsed_args.path_to_output_folder), "catalog_surf.txt")
+    catalog = bc.build_catalog_loc()
+    if len(catalog) == 0:
+        print(f"buildcatalog: no event in the catalog, see {os.path.join(output_folder, CATALOG_LOG)}")
+        sys.exit(1)
 
-    bc = BuildCatalog(loc_folder=make_abs(parsed_args.path_event_files_folder),
-                      source_summary_file=make_abs(parsed_args.path_source_summary_file),
-                      output_path=make_abs(parsed_args.path_to_output_folder),
-                      mti_summary_file=make_abs(parsed_args.path_mti_summary_file),
-                      format=parsed_args.catalog_format)
-
-    bc.build_catalog_loc()
-    wc = WriteCatalog(catalog_path_pkl)
+    catalog_path_surf = os.path.join(output_folder, "catalog_surf.txt")
+    wc = WriteCatalog(os.path.join(output_folder, CATALOG_PICKLE))
     wc.write_catalog_surf(catalog=None, output_path=catalog_path_surf)
+    print(f"Catalog: {os.path.join(output_folder, CATALOG_QUAKEML)}")
+    print(f"Readable catalog: {catalog_path_surf}")
+    print(f"Log: {os.path.join(output_folder, CATALOG_LOG)}")
 
 
 def _buildmticonfig():
