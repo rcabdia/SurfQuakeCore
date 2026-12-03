@@ -54,6 +54,7 @@ class EllipticityOutput(BaseDataClass):
     plot_x: str = "frequency"           # x axis of the plot: frequency [Hz] or period [s]
     plot_xscale: str = "log"            # log or linear
     plot_yscale: str = "log"            # log or linear (H/V from noise is skewed: log suits it)
+    log_hv: bool = False                # plot log10(H/V) on a linear y axis (plot_yscale ignored)
 
 
 @dataclass

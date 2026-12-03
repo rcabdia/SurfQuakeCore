@@ -321,7 +321,8 @@ class Ellipticity:
 
     def write_curves(self):
         curves = {}
-        o = self.config.output
+        o, pre = self.config.output, self.config.preprocess
+        band = (pre.fmin, pre.fmax) if pre.fmin > 0 and pre.fmax > pre.fmin else None
         for sid, pools in self._hv_pool.items():
             values = [np.concatenate(p) if p else np.empty(0) for p in pools]
             c = hv_statistics(self.ref_freq, values)
@@ -333,7 +334,8 @@ class Ellipticity:
             if o.plot:
                 self.plot_curve(sid, c, os.path.join(self.output_folder, f"{sid}.hv.png"),
                                 values=values, x_axis=o.plot_x, xscale=o.plot_xscale,
-                                yscale=o.plot_yscale, dopm=self.config.band.dopm)
+                                yscale=o.plot_yscale, dopm=self.config.band.dopm,
+                                log_hv=o.log_hv, band=band)
         print(f"[INFO] H/V curves written for {len(curves)} stations in {self.output_folder}")
         return curves
 
@@ -353,23 +355,31 @@ class Ellipticity:
 
     @staticmethod
     def plot_curve(sid, c, path, values=None, x_axis="frequency", xscale="log", yscale="log",
-                   dopm=None):
+                   dopm=None, log_hv=False, band=None):
         """
         H/V curve of one station.
 
         c       : dict(freq, n, median, p16, p84) from hv_statistics
         values  : optional list (one array per frequency) of every measured H/V -> grey cloud
         x_axis  : "frequency" [Hz] or "period" [s];  xscale / yscale : "log" or "linear"
+        log_hv  : plot log10(H/V) (0 = H/V of 1). The y axis is then linear whatever yscale is
+                  (the log is already in the values).
+        band    : (fmin, fmax) [Hz] of the band-pass applied before DOP-E, or None. Outside it
+                  the plot is shaded, and the y limits are fitted to the frequencies inside it.
         """
         import matplotlib
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
 
         period = x_axis == "period"
+        ylog_axis = yscale == "log" and not log_hv
+        tr = np.log10 if log_hv else np.asarray
         ok = c["n"] >= Ellipticity.PLOT_MIN_POINTS
         if period:
             ok &= c["freq"] > 0
         fig, ax = plt.subplots(figsize=(7.5, 4.6))
+        ax.set_xscale(xscale)
+        ax.set_yscale("log" if ylog_axis else "linear")
 
         if not ok.any():
             ax.text(0.5, 0.5, f"no frequency with >= {Ellipticity.PLOT_MIN_POINTS} H/V values",
@@ -377,7 +387,7 @@ class Ellipticity:
         else:
             f = c["freq"][ok]
             x = 1.0 / f if period else f
-            med, lo, hi = c["median"][ok], c["p16"][ok], c["p84"][ok]
+            med, lo, hi = tr(c["median"][ok]), tr(c["p16"][ok]), tr(c["p84"][ok])
 
             # every measured H/V (subsampled), behind the statistics
             if values is not None:
@@ -387,33 +397,54 @@ class Ellipticity:
                     v = v[np.isfinite(v) & (v > 0)]
                     if v.size > Ellipticity.PLOT_MAX_CLOUD:
                         v = rng.choice(v, Ellipticity.PLOT_MAX_CLOUD, replace=False)
-                    ax.plot(np.full(v.size, xj), v, ".", color="0.6", ms=2, alpha=0.35,
+                    ax.plot(np.full(v.size, xj), tr(v), ".", color="0.6", ms=2, alpha=0.35,
                             zorder=1, rasterized=True)
 
             order = np.argsort(x)
-            x, med, lo, hi = x[order], med[order], lo[order], hi[order]
+            x, f, med, lo, hi = x[order], f[order], med[order], lo[order], hi[order]
             ax.errorbar(x, med, yerr=[med - lo, hi - med], fmt="o-", color="C0", ms=4,
                         lw=1.5, elinewidth=1, capsize=3, zorder=3, label="median (16-84 %)")
-            # the outliers of the grey cloud must not squash the curve: fit the axis to the bars
-            ymin, ymax = np.nanmin(lo), np.nanmax(hi)
-            if yscale == "log":
+
+            # the outliers of the grey cloud must not squash the curve: fit the axis to the
+            # bars, and only to those inside the band-pass (outside it the H/V is not reliable)
+            inside = np.ones(f.size, bool) if band is None else (f >= band[0]) & (f <= band[1])
+            if not inside.any():
+                inside[:] = True
+            ymin, ymax = np.nanmin(lo[inside]), np.nanmax(hi[inside])
+            if log_hv:
+                pad = 0.15 * (ymax - ymin) if ymax > ymin else 0.1
+                ax.set_ylim(ymin - pad, ymax + pad)
+            elif ylog_axis:
                 ax.set_ylim(ymin / 2.0, ymax * 2.0)
             else:
                 ax.set_ylim(0.0, ymax * 1.4)
+
+            # shade the frequencies removed by the band-pass
+            if band is not None:
+                xl, xr = ax.get_xlim()
+                edges = sorted(1.0 / b if period else b for b in band)
+                shade = dict(color="0.85", alpha=0.6, lw=0, zorder=0)
+                if xl < edges[0]:
+                    ax.axvspan(xl, edges[0], label="outside band-pass", **shade)
+                if edges[1] < xr:
+                    ax.axvspan(edges[1], xr, label=None if xl < edges[0] else "outside band-pass",
+                               **shade)
+                ax.set_xlim(xl, xr)
+
             n_total = int(np.sum(c["n"]))
             title = f"{n_total} H/V values" + (f", DOP > {dopm:g}" if dopm is not None else "")
             ax.legend(loc="best", frameon=False, title=title, title_fontsize=8, fontsize=9)
 
-        ax.set_xscale(xscale)
-        ax.set_yscale(yscale)
         ax.set_xlabel("Period [s]" if period else "Frequency [Hz]")
-        ax.set_ylabel("H/V (Rayleigh ellipticity)")
-        if yscale == "linear":
+        ax.set_ylabel(r"$\log_{10}$(H/V)" if log_hv else "H/V (Rayleigh ellipticity)")
+        if log_hv:
+            ax.axhline(0.0, color="0.3", lw=0.8, ls="--", zorder=2)      # H/V = 1
+        elif not ylog_axis:
             ax.axhline(1.0, color="0.3", lw=0.8, ls="--", zorder=2)
         axes = []           # log axes that get plain-number tick labels
         if xscale == "log":
             axes.append(ax.xaxis)
-        if yscale == "log":
+        if ylog_axis:
             axes.append(ax.yaxis)
         # the other quantity on the top axis (log only: 1/x is not readable on a linear axis)
         if xscale == "log" and ok.any():
