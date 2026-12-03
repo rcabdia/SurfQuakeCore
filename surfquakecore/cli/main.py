@@ -118,6 +118,10 @@ def _create_actions():
             name="buildcatalog", run=_buildcatalog,
             description="Build a catalog combining SurfQuake outputs."
         ),
+        "plotmap": _CliActions(
+            name="plotmap", run=_plotmap,
+            description="Seismicity map of a QuakeML catalog (mechanisms, sections, stations)."
+        ),
         "buildmticonfig": _CliActions(
             name="buildmticonfig", run=_buildmticonfig,
             description="Generate MTI config files from a catalog + template."
@@ -241,7 +245,7 @@ def _command_groups():
             "pick", "ccpick", "associate", "trigg",
         ],
         "Section 4: Location / Source / Mechanism": [
-            "locate", "source", "polarity", "focmec", "plotmec", "mti",
+            "locate", "source", "polarity", "focmec", "plotmec", "mti", "plotmap",
         ],
 
         "Section 5: Time-Frequency  /  Array processing Plotting": [
@@ -461,6 +465,7 @@ def _make_config():
         real_config      -> Template to associate picks
         coin_config      -> Template for Coincidence Trigger
         ellip_config     -> Template for Rayleigh-wave ellipticity (DOP-E)
+        map_config       -> Template for the seismicity map (plotmap)
         nll_config       -> Template for locate events
         sspec_config     -> Template for source parameters estimation (SourceSpec: Mw, Ml, Q...)
         mti_config       -> Template for Moment Tensor Inversion
@@ -474,7 +479,7 @@ def _make_config():
     available_configs = ["typical_config", "config_all", "stream_config", "spectral_config", "events",
                          "plotting_config", "script_template", "coin_config", "real_config", "nll_config", "mti_config",
                          "ch_functions", "script_air_1", "script_air_2", "script_air_3", "test_sign_config",
-                         "sspec_config", "ellip_config"]
+                         "sspec_config", "ellip_config", "map_config"]
 
     arg_parse.add_argument("-c", "--config_type", help="Config type name", type=str, required=True)
 
@@ -1717,6 +1722,65 @@ def _buildcatalog():
     print(f"Catalog: {os.path.join(output_folder, CATALOG_QUAKEML)}")
     print(f"Readable catalog: {catalog_path_surf}")
     print(f"Log: {os.path.join(output_folder, CATALOG_LOG)}")
+
+
+def _plotmap():
+    arg_parse = ArgumentParser(
+        prog=f"{__entry_point_name} plotmap",
+        description="Seismicity map of a QuakeML catalog.",
+        formatter_class=RawDescriptionHelpFormatter,
+        epilog="""
+    Overview:
+        Map of the events of a QuakeML catalog (catalog.xml written by buildcatalog, or any QuakeML):
+            - epicentres coloured by depth (or origin time) and sized by magnitude
+            - depth cross-sections along longitude and latitude
+            - focal mechanisms: moment tensor (MTI) and first polarity (FOCMEC) beachballs
+            - stations of an inventory
+        Basemap: GEBCO topography (WMS); if it does not answer, land and sea in two colours (Natural Earth,
+        downloaded once by cartopy and cached); if that is not available either, the sea colour only.
+        Map options and event filters (time, region, depth, magnitude, rms, gap, mechanism) go in the config
+        file: surfquake make_config -c map_config -o ./configs
+
+    Usage Example:
+        surfquake plotmap -q ./catalog/catalog.xml -c ./configs/map_config.ini -i ./stations.xml -o ./map.png
+        surfquake plotmap -q ./catalog/catalog.xml --show
+
+    Key Arguments:
+        -q, --quakeml        QuakeML catalog (catalog_obj.pkl also accepted)
+        -c, --config         [OPTIONAL] map_config.ini (defaults for everything not given)
+        -i, --inventory      [OPTIONAL] Station metadata (StationXML, dataless...) to plot the stations
+        -o, --output         [OPTIONAL] Figure file (png, pdf, svg, jpg)
+        -s, --save_catalog   [OPTIONAL] Write the filtered catalog (QuakeML)
+        --show               [OPTIONAL] Open the interactive figure (default when -o is not given)
+    """
+    )
+    arg_parse.add_argument("-q", "--quakeml", help="QuakeML catalog", type=str, required=True)
+    arg_parse.add_argument("-c", "--config", help="map_config.ini", type=str, required=False, default=None)
+    arg_parse.add_argument("-i", "--inventory", help="Station metadata file", type=str, required=False,
+                           default=None)
+    arg_parse.add_argument("-o", "--output", help="Figure file (png, pdf, svg, jpg)", type=str, required=False,
+                           default=None)
+    arg_parse.add_argument("-s", "--save_catalog", help="Write the filtered catalog as QuakeML", type=str,
+                           required=False, default=None)
+    arg_parse.add_argument("--show", help="Open the interactive figure", action="store_true")
+    parsed_args = arg_parse.parse_args()
+
+    import logging
+    from surfquakecore.seismic_plot.plot_map import plot_map
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+    for noisy in ("owslib", "urllib3", "matplotlib", "PIL"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+
+    output = make_abs(parsed_args.output)
+    if output:
+        os.makedirs(os.path.dirname(output) or ".", exist_ok=True)
+    try:
+        plot_map(make_abs(parsed_args.quakeml), config=make_abs(parsed_args.config),
+                 inventory=make_abs(parsed_args.inventory), output=output,
+                 show=parsed_args.show or output is None, save_catalog=make_abs(parsed_args.save_catalog))
+    except (FileNotFoundError, ValueError) as error:
+        print(f"plotmap: {error}")
+        sys.exit(1)
 
 
 def _buildmticonfig():
