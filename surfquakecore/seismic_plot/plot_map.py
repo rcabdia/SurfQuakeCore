@@ -125,6 +125,7 @@ class MapConfig:
     edgecolor: str = "black"
     alpha: float = 0.9
     cross_sections: bool = True
+    section_visible_only: bool = True
     magnitude_legend: bool = True
     # [Mechanisms]
     mechanisms: str = "preferred"
@@ -150,7 +151,7 @@ class MapConfig:
         "Map": ["extent", "margin", "stations_in_extent", "basemap", "wms_url", "wms_layer", "wms_timeout",
                 "resolution", "land_color", "sea_color", "coastline", "borders", "gridlines", "title"],
         "Events": ["color_by", "cmap", "color_min", "color_max", "size_scale", "default_magnitude", "edgecolor",
-                   "alpha", "cross_sections", "magnitude_legend"],
+                   "alpha", "cross_sections", "section_visible_only", "magnitude_legend"],
         "Mechanisms": ["mechanisms", "layout", "beach_size", "max_mechanisms", "mti_color", "focmec_color",
                        "beach_label"],
         "Stations": ["stations", "station_names", "station_size", "station_color"],
@@ -412,6 +413,7 @@ class SeismicMap:
         stations = self._stations()
         extent = self._extent(stations)
         self._obstacles = list(stations.values())
+        self._station_labels = []
         mech_items = self._mechanism_items()
         width = cfg.beach_size * (extent[1] - extent[0])
         positions = self._beach_positions(mech_items, extent, width)
@@ -452,41 +454,158 @@ class SeismicMap:
             self._gridlines()
         self._plot_mechanisms(mech_items, positions, width)
 
-        # place the side panels and the colorbar once the map has its final (aspect-constrained) size
-        self.fig.canvas.draw()
-        pos = self.ax.get_position()
+        # side panels, colorbar and legend: created here, placed by _layout_panels() against the final
+        # (aspect-constrained) map box, and placed again whenever the map limits or the window size change
+        self.ax_lat = self.ax_lon = None
+        self._sections = {}
+        self._data = dict(lon=lon, lat=lat, depth=depth, sizes=sizes, color=color)
         if cfg.cross_sections:
-            gap, thick = 0.012, 0.16
-            ax_lat = self.fig.add_axes([pos.x1 + gap, pos.y0, thick, pos.height])
-            ax_lon = self.fig.add_axes([pos.x0, pos.y0 - 0.025 - thick, pos.width, thick])
-            ax_lat.scatter(depth[order], lat[order], **{**kw, "s": sizes[order], "c": color[order]})
-            ax_lat.set_ylim(extent[2], extent[3])
-            ax_lat.yaxis.tick_right()
-            ax_lat.yaxis.set_label_position("right")
-            ax_lat.set_xlabel("Depth (km)")
-            ax_lat.set_ylabel("Latitude")
-            ax_lat.grid(alpha=0.3)
-            ax_lon.scatter(lon[order], depth[order], **{**kw, "s": sizes[order], "c": color[order]})
-            ax_lon.set_xlim(extent[0], extent[1])
-            ax_lon.invert_yaxis()
-            ax_lon.set_xlabel("Longitude")
-            ax_lon.set_ylabel("Depth (km)")
-            ax_lon.grid(alpha=0.3)
+            self.ax_lat = self.fig.add_axes([0, 0, 0.1, 0.1])
+            self.ax_lon = self.fig.add_axes([0, 0, 0.1, 0.1])
+            sec_kw = {**kw, "s": sizes[order], "c": color[order]}
+            self._sections["lat"] = self.ax_lat.scatter(depth[order], lat[order], **sec_kw)
+            self._sections["lon"] = self.ax_lon.scatter(lon[order], depth[order], **sec_kw)
+            self._order = order
+            self.ax_lat.set_ylim(extent[2], extent[3])
+            self.ax_lat.yaxis.tick_right()
+            self.ax_lat.yaxis.set_label_position("right")
+            self.ax_lat.set_xlabel("Depth (km)")
+            self.ax_lat.set_ylabel("Latitude")
+            self.ax_lat.grid(alpha=0.3)
+            self.ax_lon.set_xlim(extent[0], extent[1])
+            self.ax_lon.set_xlabel("Longitude")
+            self.ax_lon.set_ylabel("Depth (km)")
+            self.ax_lon.grid(alpha=0.3)
             dmin, dmax = self._depth_limits(depth)
-            ax_lat.set_xlim(dmin, dmax)
-            ax_lon.set_ylim(dmax, dmin)
-            cax = self.fig.add_axes([pos.x1 + gap + thick + 0.065, pos.y0, 0.015, pos.height])
-            legend_anchor = (pos.x1 + gap, pos.y0 - 0.06)  # upper-left corner, below the depth label
-        else:
-            cax = self.fig.add_axes([pos.x1 + 0.015, pos.y0, 0.015, pos.height])
-            legend_anchor = None
-
-        cb = self.fig.colorbar(scatter, cax=cax, orientation="vertical", label=label)
+            self.ax_lat.set_xlim(dmin, dmax)
+            self.ax_lon.set_ylim(dmax, dmin)
+        self.cax = self.fig.add_axes([0, 0, 0.1, 0.1])
+        cb = self.fig.colorbar(scatter, cax=self.cax, orientation="vertical", label=label)
         if cfg.color_by == "time":
             cb.ax.yaxis.set_major_formatter(mdates.DateFormatter("%Y-%m-%d"))
-        self._legends(scatter, legend_anchor)
+        self._legend = self._legends(scatter, cfg.cross_sections)
         self.ax.set_title(self._title(), fontsize=12, pad=24 if cfg.gridlines else 8)
+        self._layout_panels()
+        self._update_sections()
+        self._update_station_labels()
+        self._connect_zoom()
         return self.fig
+
+    # ---- zoom / pan / resize ----------------------------------------------------
+    def _layout_panels(self):
+        """
+        Map box, sections, colorbar and legend for the current window size: the room for tick labels, the
+        colorbar and the titles is kept in inches (so a narrow or small window does not push panels out of the
+        figure) and the map gets the rest; then everything is aligned with the map box as drawn (its aspect).
+        """
+        fig_w, fig_h = self.fig.get_size_inches()
+        sections = self.ax_lat is not None
+        gap = 0.12 / fig_w
+        lat_w = min(0.16, 1.9 / fig_w) if sections else 0.0
+        lon_h = min(0.16, 1.6 / fig_h) if sections else 0.0
+        cb_space = (0.85 if sections else 0.15) / fig_w  # latitude tick labels + "Latitude" before the colorbar
+        cb_w = 0.18 / fig_w
+        left = 0.8 / fig_w
+        right = (gap if sections else 0.0) + lat_w + cb_space + cb_w + 0.75 / fig_w  # colorbar label
+        top = 0.95 / fig_h  # title + gridline labels
+        bottom = (lon_h + 0.85 / fig_h) if sections else 0.55 / fig_h
+        if sections and self._legend is not None:
+            # the legend sits below the latitude section: one column if it fits, else two, and the map
+            # leaves room for it
+            legend_h = self._fit_legend(bottom * fig_h - 0.65)
+            bottom = max(bottom, (legend_h + 0.65) / fig_h)
+        self.ax.set_position([left, bottom, max(0.2, 1 - left - right), max(0.2, 1 - top - bottom)])
+        self.ax.apply_aspect()
+        pos = self.ax.get_position()
+        if sections:
+            self.ax_lat.set_position([pos.x1 + gap, pos.y0, lat_w, pos.height])
+            self.ax_lon.set_position([pos.x0, pos.y0 - 0.3 / fig_h - lon_h, pos.width, lon_h])
+            self.cax.set_position([pos.x1 + gap + lat_w + cb_space, pos.y0, cb_w, pos.height])
+            if self._legend is not None:
+                self._legend.set_bbox_to_anchor((pos.x1 + gap, pos.y0 - 0.55 / fig_h),
+                                                transform=self.fig.transFigure)
+        else:
+            self.cax.set_position([pos.x1 + cb_space, pos.y0, cb_w, pos.height])
+
+    def _fit_legend(self, room_inches) -> float:
+        """Two columns when the legend is taller than room_inches. :return: legend height in inches."""
+        try:
+            renderer = self.fig.canvas.get_renderer()
+            self._legend.set_ncols(1)
+            height = self._legend.get_window_extent(renderer).height / self.fig.dpi
+            if height > room_inches:
+                self._legend.set_ncols(2)
+                height = self._legend.get_window_extent(renderer).height / self.fig.dpi
+            return height
+        except Exception:  # some backends have no renderer before the first draw
+            return 0.0
+
+    def _update_station_labels(self):
+        x0, x1 = sorted(self.ax.get_xlim())
+        y0, y1 = sorted(self.ax.get_ylim())
+        for label, x, y in self._station_labels:
+            label.set_visible(x0 <= x <= x1 and y0 <= y <= y1)
+
+    def _update_sections(self):
+        """Sections show only the events inside the visible map window (section_visible_only)."""
+        if self.ax_lat is None:
+            return
+        d, o = self._data, self._order
+        lon, lat, depth, sizes, color = (d[k][o] for k in ("lon", "lat", "depth", "sizes", "color"))
+        if self.cfg.section_visible_only:
+            x0, x1 = sorted(self.ax.get_xlim())
+            y0, y1 = sorted(self.ax.get_ylim())
+            inside = (lon >= x0) & (lon <= x1) & (lat >= y0) & (lat <= y1)
+        else:
+            inside = np.ones(lon.size, dtype=bool)
+        for key, xy in (("lat", np.c_[depth, lat]), ("lon", np.c_[lon, depth])):
+            sc = self._sections[key]
+            sc.set_offsets(xy[inside] if inside.any() else np.empty((0, 2)))
+            sc.set_sizes(sizes[inside])
+            sc.set_array(color[inside])
+
+    def _connect_zoom(self):
+        """Map limits drive the sections (and the sections drive the map): zoom, pan, Home / Back / Forward."""
+        self._syncing = False
+        self.ax.callbacks.connect("xlim_changed", self._on_map_limits)
+        self.ax.callbacks.connect("ylim_changed", self._on_map_limits)
+        if self.ax_lat is not None:
+            self.ax_lon.callbacks.connect("xlim_changed", self._on_section_limits)
+            self.ax_lat.callbacks.connect("ylim_changed", self._on_section_limits)
+        self.fig.canvas.mpl_connect("resize_event", self._on_resize)
+
+    def _on_map_limits(self, _ax=None):
+        if self._syncing:
+            return
+        self._syncing = True
+        try:
+            if self.ax_lat is not None:
+                self.ax_lon.set_xlim(self.ax.get_xlim())
+                self.ax_lat.set_ylim(self.ax.get_ylim())
+            self._update_sections()
+            self._update_station_labels()
+            self._layout_panels()
+        finally:
+            self._syncing = False
+
+    def _on_section_limits(self, _ax=None):
+        if self._syncing:
+            return
+        self._syncing = True
+        try:
+            self.ax.set_xlim(self.ax_lon.get_xlim())
+            self.ax.set_ylim(self.ax_lat.get_ylim())
+            self.ax_lon.set_xlim(self.ax.get_xlim())
+            self.ax_lat.set_ylim(self.ax.get_ylim())
+            self._update_sections()
+            self._update_station_labels()
+            self._layout_panels()
+        finally:
+            self._syncing = False
+
+    def _on_resize(self, _event=None):
+        self._layout_panels()
+        self.fig.canvas.draw_idle()
 
     def save(self, path: str, dpi: Optional[int] = None):
         """Save the figure; if the GEBCO tiles fail while rendering, the map is redrawn with the simple basemap."""
@@ -633,12 +752,14 @@ class SeismicMap:
         self.ax.scatter(x, y, s=cfg.station_size, marker="^", color=cfg.station_color, edgecolors="white",
                         alpha=0.8, transform=ccrs.PlateCarree(), zorder=9)
         if cfg.station_names:
+            self._station_labels = []
             geodetic = ccrs.PlateCarree()._as_mpl_transform(self.ax)
             text_transform = offset_copy(geodetic, fig=self.fig, units="dots", x=-12)
             for name, xi, yi in zip(names, x, y):
-                self.ax.text(xi, yi, name, verticalalignment="center", horizontalalignment="right",
-                             transform=text_transform, fontsize=7, zorder=10, clip_on=True,
-                             bbox=dict(facecolor="sandybrown", alpha=0.5, boxstyle="round", linewidth=0))
+                label = self.ax.text(xi, yi, name, verticalalignment="center", horizontalalignment="right",
+                                     transform=text_transform, fontsize=7, zorder=10, clip_on=True,
+                                     bbox=dict(facecolor="sandybrown", alpha=0.5, boxstyle="round", linewidth=0))
+                self._station_labels.append((label, xi, yi))
         self.n_stations = len(names)
         log.info(f"{len(names)} stations plotted")
 
@@ -793,7 +914,7 @@ class SeismicMap:
         return [(cx + radius * math.cos(v), cy + radius * math.sin(v)) for v in a]
 
     # ---- legends / title ------------------------------------------------------
-    def _legends(self, scatter, anchor):
+    def _legends(self, scatter, in_corner):
         cfg = self.cfg
         handles, labels = [], []
         if cfg.magnitude_legend:
@@ -820,13 +941,14 @@ class SeismicMap:
                                   markeredgecolor="white", markersize=8))
             labels.append("Station")
         if not handles:
-            return
-        if anchor is not None:
-            self.fig.legend(handles, labels, loc="upper left", bbox_to_anchor=anchor, fontsize=8, frameon=True,
-                            title="Magnitude" if cfg.magnitude_legend else None, title_fontsize=8)
-        else:
-            self.ax.legend(handles, labels, loc="lower right", fontsize=8, framealpha=0.85,
-                           title="Magnitude" if cfg.magnitude_legend else None, title_fontsize=8)
+            return None
+        if in_corner:  # below the latitude section, placed by _layout_panels()
+            return self.fig.legend(handles, labels, loc="upper left", bbox_to_anchor=(0.8, 0.2), fontsize=8,
+                                   frameon=True, title="Magnitude" if cfg.magnitude_legend else None,
+                                   title_fontsize=8)
+        self.ax.legend(handles, labels, loc="lower right", fontsize=8, framealpha=0.85,
+                       title="Magnitude" if cfg.magnitude_legend else None, title_fontsize=8)
+        return None
 
     def _title(self):
         if self.cfg.title:

@@ -120,7 +120,7 @@ def _create_actions():
         ),
         "plotmap": _CliActions(
             name="plotmap", run=_plotmap,
-            description="Seismicity map of a QuakeML catalog (mechanisms, sections, stations)."
+            description="Seismicity map of a QuakeML catalog."
         ),
         "buildmticonfig": _CliActions(
             name="buildmticonfig", run=_buildmticonfig,
@@ -235,8 +235,8 @@ def _print_main_help(actions: dict):
 
 def _command_groups():
     return {
-        "Section 1: Project / Metadata": [
-            "project", "make_config", "config", "csv2xml", "buildcatalog", "buildmticonfig",
+        "Section 1: Project / Metadata / Catalog": [
+            "project", "make_config", "config", "csv2xml", "buildcatalog", "buildmticonfig", "plotmap"
         ],
         "Section 2: Waveform Processing / Inspection": ["quick", "info", "explore",
                                                         "processing", "processing_daily",
@@ -245,7 +245,7 @@ def _command_groups():
             "pick", "ccpick", "associate", "trigg",
         ],
         "Section 4: Location / Source / Mechanism": [
-            "locate", "source", "polarity", "focmec", "plotmec", "mti", "plotmap",
+            "locate", "source", "polarity", "focmec", "plotmec", "mti",
         ],
 
         "Section 5: Time-Frequency  /  Array processing Plotting": [
