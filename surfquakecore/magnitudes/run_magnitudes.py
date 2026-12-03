@@ -10,9 +10,11 @@
 
 import gc
 import os
+import tempfile
 
 import pandas as pd
 from obspy import read_events, UTCDateTime, Stream
+from obspy.geodetics import gps2dist_azimuth, degrees2kilometers
 from obspy.core.event import (Catalog, Event, Origin, ResourceIdentifier, FocalMechanism, NodalPlanes,
                               NodalPlane)
 
@@ -36,12 +38,10 @@ import matplotlib.pyplot as plt
 
 from surfquakecore.magnitudes.structures import SoursceSpecOptions, EventRecord
 from surfquakecore.magnitudes.source_inputs import (read_earth_model, describe_earth_model, read_mechanisms,
-                                                    MechanismTable)
+                                                    MechanismTable, build_local_taup_model)
 from surfquakecore.magnitudes.ssp_setup_mod import configure, setup_logging
-from surfquakecore.magnitudes.ssp_wave_arrival_mod import (set_hyp_takeoff_angles, clear_hyp_takeoff_angles,
-                                                           set_hyp_pick_residuals, clear_hyp_pick_residuals,
-                                                           set_hyp_zero_weight_stations,
-                                                           clear_hyp_zero_weight_stations, pick_key)
+from surfquakecore.magnitudes.ssp_wave_arrival_mod import (set_hyp_picks, clear_hyp_picks, get_pick_log,
+                                                           get_hyp_pick_info, set_local_taup_model, pick_key)
 from surfquakecore.magnitudes.ssp_process_traces_mod import process_traces
 from surfquakecore.project.surf_project import SurfProject
 
@@ -110,6 +110,16 @@ class Automag:
         self.model_overrides = read_earth_model(earth_model_file) if earth_model_file else {}
         self.mechanisms = (MechanismTable(read_mechanisms(mechanisms_file), mechanism_tolerance)
                            if mechanisms_file else None)
+        # TauP model of the layered earth model: theoretical arrivals when there is no valid pick
+        self.local_taup = None
+        self._current_outdir = None
+        if self.model_overrides:
+            try:
+                build_dir = tempfile.mkdtemp(prefix="surfquake_taup_")
+                self.local_taup, _ = build_local_taup_model(self.model_overrides, build_dir)
+            except Exception as error:
+                print(f"warning: TauP model not built from {earth_model_file} ({error}): "
+                      f"theoretical arrivals will use iasp91")
 
         if isinstance(source_config, str) and os.path.isfile(source_config):
             self.config_path = source_config
@@ -156,55 +166,38 @@ class Automag:
         event.preferred_focal_mechanism_id = fm.resource_id
 
     @staticmethod
-    def _hyp_takeoff_angles(hyp_event):
-        """Takeoff angle of every pick from the NonLinLoc RDip column (0 down, 180 up):
-        {(station, phase, pick_key(time)): angle}. Keyed by pick, like the residuals, so that the
-        angle used is the one of the pick that sets the arrival (a station can have several P or S
-        lines: P read on several components, Pg and Pn, ...)."""
-        picks = {p.resource_id: p for p in hyp_event.picks}
-        angles = {}
-        origin = hyp_event.origins[0]
-        for arrival in origin.arrivals:
-            pick = picks.get(arrival.pick_id)
-            phase = (arrival.phase or "").strip().upper()[:1]
-            angle = arrival.takeoff_angle
-            if pick is None or phase not in ("P", "S") or angle is None:
-                continue
-            if not 0.0 <= angle <= 180.0:  # NonLinLoc writes invalid angles as -1 or similar
-                continue
-            angles[(pick.waveform_id.station_code, phase, pick_key(pick.time))] = float(angle)
-        return angles
+    def _hyp_picks(hyp_event):
+        """NonLinLoc information of every P/S pick of the .hyp:
+        {(station, 'P'|'S', pick_key(time)): {'res', 'weight', 'takeoff', 'dist_km'}}
 
-    @staticmethod
-    def _hyp_pick_residuals(hyp_event):
-        """NonLinLoc residual (column Res) of every pick: {(station, phase, pick_key(time)): Res [s]}."""
-        picks = {p.resource_id: p for p in hyp_event.picks}
-        residuals = {}
-        for arrival in hyp_event.origins[0].arrivals:
-            pick = picks.get(arrival.pick_id)
-            phase = (arrival.phase or "").strip().upper()[:1]
-            if pick is None or phase not in ("P", "S") or arrival.time_residual is None:
-                continue
-            residuals[(pick.waveform_id.station_code, phase, pick_key(pick.time))] = float(arrival.time_residual)
-        return residuals
-
-    @staticmethod
-    def _hyp_zero_weight_stations(hyp_event):
-        """Stations with at least one P or S pick of weight 0 in the .hyp (column Weight).
-
-        NonLinLoc gives weight 0 to the picks it did not use for the location; the waveforms of
-        those stations are not used to estimate source parameters.
+        res: column Res [s]; weight: column Weight (0 = not used by NonLinLoc); takeoff: column RDip
+        (0 down, 180 up; None if RQual is 0 or the value is invalid); dist_km: column SDist.
+        Keyed by pick, so that every value used belongs to the pick that sets the arrival (a station
+        can have several P or S lines: P read on several components, Pg and Pn, ...). The phase is
+        the first letter of the NonLinLoc phase (Pg, Pn -> P; Sg, Sn -> S).
         """
         picks = {p.resource_id: p for p in hyp_event.picks}
-        stations = set()
+        info = {}
         for arrival in hyp_event.origins[0].arrivals:
             pick = picks.get(arrival.pick_id)
             phase = (arrival.phase or "").strip().upper()[:1]
-            if pick is None or phase not in ("P", "S") or arrival.time_weight is None:
+            if pick is None or phase not in ("P", "S"):
                 continue
-            if float(arrival.time_weight) <= 0.0:
-                stations.add(pick.waveform_id.station_code)
-        return stations
+            angle = arrival.takeoff_angle
+            if angle is not None and not 0.0 <= angle <= 180.0:  # NonLinLoc writes invalid angles as -1
+                angle = None
+            entry = {
+                "res": float(arrival.time_residual) if arrival.time_residual is not None else None,
+                "weight": float(arrival.time_weight) if arrival.time_weight is not None else None,
+                "takeoff": float(angle) if angle is not None else None,
+                "dist_km": degrees2kilometers(arrival.distance) if arrival.distance is not None else None,
+            }
+            key = (pick.waveform_id.station_code, phase, pick_key(pick.time))
+            old = info.get(key)
+            # same station, phase and time twice (e.g. two components): keep the line NonLinLoc used
+            if old is None or (entry["weight"] or 0.0) > (old["weight"] or 0.0):
+                info[key] = entry
+        return info
 
     def scan_folder(self):
         """NonLinLoc .hyp files -> list[EventRecord] (same naming as before)."""
@@ -244,9 +237,7 @@ class Automag:
                                           latitude=o.latitude, longitude=o.longitude,
                                           depth_km=o.depth * 1E-3, qml_file=qml_file,
                                           strike=strike, dip=dip, rake=rake,
-                                          takeoff_angles=self._hyp_takeoff_angles(hyp_event),
-                                          pick_residuals=self._hyp_pick_residuals(hyp_event),
-                                          zero_weight_stations=self._hyp_zero_weight_stations(hyp_event)))
+                                          hyp_picks=self._hyp_picks(hyp_event)))
         events.sort(key=lambda e: e.origin_time)
         return events
 
@@ -394,7 +385,10 @@ class Automag:
 
         setup_logging(config)
         self.rename_list.append([options.outdir, ev.event_id])
+        self._current_outdir = options.outdir
         st = read_traces(config)
+        # same station code in several networks: give each NonLinLoc pick to one network only
+        self._assign_picks_to_networks(st, ev)
         st_trim = self.__cut_signal_wise(st, origin_time=ev.origin_time)
 
         # Deconvolve, filter, cut traces:
@@ -449,6 +443,8 @@ class Automag:
         self.events = self.scan_folder() if self.locations_directory else self.scan_events_file()
         self._print_inputs_summary()
 
+        # theoretical arrivals (no valid pick): local layered model if given, else iasp91
+        set_local_taup_model(self.local_taup, "local layered model (earth_model_file)")
         for ev in self.events:
             mech = (f" mechanism strike/dip/rake {ev.strike:.1f}/{ev.dip:.1f}/{ev.rake:.1f}"
                     if ev.strike is not None else "")
@@ -462,20 +458,15 @@ class Automag:
             print(f"  {len(files)} waveform files overlap the event window")
 
             if ev.strike is not None:
-                source = (f"NonLinLoc hyp (RDip, {len(ev.takeoff_angles)} pick values)"
-                          if ev.takeoff_angles else "global model (iasp91 / vp_tt, vs_tt)")
+                n_rdip = sum(v["takeoff"] is not None for v in (ev.hyp_picks or {}).values())
+                source = (f"NonLinLoc hyp (RDip of the pick used, {n_rdip} picks with RDip)"
+                          if n_rdip else f"{self._model_name()}")
                 print(f"  takeoff angles for the radiation pattern: {source}")
-            # hyp takeoff angles are only valid for this event
-            set_hyp_takeoff_angles(ev.takeoff_angles)
-            # picks with |NonLinLoc Res| > p/s_arrival_tolerance -> theoretical arrival
-            set_hyp_pick_residuals(ev.pick_residuals)
-            # stations with a weight-0 pick in the .hyp -> their waveforms are skipped
-            set_hyp_zero_weight_stations(ev.zero_weight_stations)
-            if ev.zero_weight_stations:
-                print(f"  stations skipped (pick with NonLinLoc weight 0): "
-                      f"{', '.join(sorted(ev.zero_weight_stations))}")
+            # NonLinLoc information per pick (Res, Weight, RDip, SDist): only valid for this event
+            set_hyp_picks(ev.hyp_picks)
             # SourceSpec plot modules keep per-run globals: start every event clean
             _reset_sourcespec_plot_state()
+            self._current_outdir = None
             try:
                 self.__run_core_source(ev)
             # SystemExit: sourcespec modules (unmodified) call ssp_exit() -> sys.exit()
@@ -483,12 +474,13 @@ class Automag:
                 print(f"Error estimating source parameters for event {ev.event_id}: "
                       f"{type(error).__name__}: {error}. Please review the log file.")
             finally:
-                clear_hyp_takeoff_angles()
-                clear_hyp_pick_residuals()
-                clear_hyp_zero_weight_stations()
+                # table of the picks used, also when the event failed (useful to see why)
+                self._write_pick_table(ev)
+                clear_hyp_picks()
                 # figures left open by a failed event would pile up in memory
                 plt.close('all')
 
+        set_local_taup_model(None)
         self.rename_folders()
 
     def _print_inputs_summary(self):
@@ -501,6 +493,76 @@ class Automag:
                   f"(tolerance {self.mechanisms.tolerance:g} s)")
             for line in self.mechanisms.report():
                 print("  warning:", line)
+
+    def _model_name(self):
+        return "local layered model (earth_model_file)" if self.local_taup is not None else \
+            "global model (iasp91 / vp_tt, vs_tt)"
+
+    # columns of the table of picks written per event
+    PICK_TABLE_COLUMNS = ["trace_id", "phase", "status", "arrival", "arrival_time", "travel_time_s",
+                          "theoretical_time", "model", "nll_res_s", "nll_weight", "takeoff_deg",
+                          "takeoff_source", "note", "rejected"]
+
+    def _write_pick_table(self, ev):
+        """<outdir>/<event_id>_picks.csv: arrival used per trace and phase (pick or theoretical), the
+        NonLinLoc Res/Weight of the pick, the takeoff angle and its source, and the picks rejected."""
+        rows = get_pick_log()
+        if not rows or not self._current_outdir or not os.path.isdir(self._current_outdir):
+            return
+        table = pd.DataFrame(rows).reindex(columns=self.PICK_TABLE_COLUMNS)
+        table = table.sort_values(["trace_id", "phase"])
+        path = os.path.join(self._current_outdir, f"{ev.event_id}_picks.csv")
+        table.to_csv(path, index=False, sep=";")
+        used = table[table["status"] == "used"]
+        skipped = sorted({".".join(tid.split(".")[:2])
+                          for tid in table.loc[table["status"] == "skipped", "trace_id"]})
+        print(f"  trace arrivals: {int((used['arrival'] == 'pick').sum())} from picks, "
+              f"{int((used['arrival'] == 'theoretical').sum())} theoretical"
+              + (f"; stations skipped: {', '.join(skipped)}" if skipped else "")
+              + f" (details in {os.path.basename(path)})")
+
+    @staticmethod
+    def _assign_picks_to_networks(st, ev):
+        """Give each NonLinLoc pick to one network when a station code exists in several networks.
+
+        NonLinLoc has no network code and SourceSpec attaches picks by station code only, so every
+        network with that station code would get the picks of the other. The pick goes to the network
+        whose station distance to the epicentre is closest to the NonLinLoc SDist of that pick
+        (networks within 0.5 km of the best one, i.e. co-located, keep it too). Picks without SDist are
+        left as they are, with a warning.
+        """
+        networks = {}
+        for tr in st:
+            networks.setdefault(tr.stats.station, set()).add(tr.stats.network)
+        shared = {sta for sta, nets in networks.items() if len(nets) > 1}
+        for sta in sorted(shared):
+            if not any(tr.stats.picks for tr in st.select(station=sta)):
+                continue  # no picks for this station code (e.g. events file): nothing to assign
+            dist = {}
+            for tr in st.select(station=sta):
+                coords = getattr(tr.stats, "coords", None)
+                if coords is not None and tr.stats.network not in dist:
+                    d, _, _ = gps2dist_azimuth(ev.latitude, ev.longitude, coords.latitude, coords.longitude)
+                    dist[tr.stats.network] = d / 1000.0
+            if len(dist) < 2:
+                continue
+            keep = {}  # id(pick) -> set of networks
+            for tr in st.select(station=sta):
+                for p in tr.stats.picks:
+                    if id(p) in keep:
+                        continue
+                    info = get_hyp_pick_info(sta, (p.phase or "").upper()[:1], p.time)
+                    if info.get("dist_km") is None:
+                        print(f"  warning: station code {sta} in networks {sorted(dist)}: pick {p.phase} "
+                              f"{p.time} without NonLinLoc distance, kept for all of them")
+                        keep[id(p)] = set(dist)
+                        continue
+                    diff = {net: abs(d - info["dist_km"]) for net, d in dist.items()}
+                    best = min(diff.values())
+                    keep[id(p)] = {net for net, v in diff.items() if v <= best + 0.5}
+            for tr in st.select(station=sta):
+                tr.stats.picks = [p for p in tr.stats.picks if tr.stats.network in keep.get(id(p), {tr.stats.network})]
+            print(f"  station code {sta} in networks {sorted(dist)}: NonLinLoc picks assigned by distance")
 
     def rename_folders(self):
         for old_name, event_id in self.rename_list:

@@ -121,6 +121,90 @@ def describe_earth_model(model: dict) -> str:
 
 
 # ---------------------------------------------------------------------------
+# local TauP model (theoretical arrivals when there is no valid pick)
+# ---------------------------------------------------------------------------
+# The layered model only describes the crust. Below it, the mantle of the .nd model distributed with
+# surfquake for REAL (real/tt_db/mymodel.nd, Moho at 31 km) is appended.
+_MIN_MOHO_KM = 31.0      # the last layer extends at least down to this depth
+_LAST_LAYER_MIN_KM = 10.0  # ... and at least this thickness when its top is deeper
+
+
+def _template_below(template_nd: str, depth_km: float):
+    """Lines of the template .nd from its 'mantle' keyword on, starting at `depth_km`.
+
+    Numeric lines at or above `depth_km` are dropped and a line interpolated at `depth_km` is added first.
+    Named discontinuities below (outer-core, inner-core) are kept unchanged.
+    """
+    with open(template_nd) as f:
+        raw = [ln.strip() for ln in f if ln.strip()]
+    if "mantle" not in [ln.lower() for ln in raw]:
+        raise ValueError(f"{template_nd}: no 'mantle' section")
+    raw = raw[[ln.lower() for ln in raw].index("mantle") + 1:]
+    rows = [(ln, [float(v) for v in ln.split()]) if ln[0].isdigit() else (ln, None) for ln in raw]
+    numeric = [v for _, v in rows if v is not None]
+    if depth_km < numeric[0][0]:
+        first = [depth_km] + numeric[0][1:4]
+    else:
+        above = [v for v in numeric if v[0] <= depth_km][-1]
+        below = next(v for v in numeric if v[0] > depth_km)
+        f = (depth_km - above[0]) / (below[0] - above[0])
+        first = [depth_km] + [a + f * (b - a) for a, b in zip(above[1:4], below[1:4])]
+    out = [f"{first[0]:9.3f} {first[1]:9.5f} {first[2]:9.5f} {first[3]:9.5f}"]
+    started = False
+    for ln, v in rows:
+        if v is None:
+            if started:
+                out.append(ln)
+            continue
+        if v[0] > depth_km:
+            started = True
+            out.append(f"{v[0]:9.3f} {v[1]:9.5f} {v[2]:9.5f} {v[3]:9.5f}")
+    return out
+
+
+def write_local_nd(model: dict, path: str, template_nd: str) -> str:
+    """Write the layered model (output of ``read_earth_model``) as a TauP .nd file with the template mantle.
+
+    Each layer has constant velocity down to the top of the next one. The last layer extends down to
+    31 km, or 10 km below its top if it starts deeper; the mantle of the template starts there.
+    """
+    tops = list(model["layer_top_depths"])
+    vp, vs, rho = model["vp_source"], model["vs_source"], model["rho_source"]
+    tops[0] = 0.0  # the first layer extends up to the surface
+    moho = max(_MIN_MOHO_KM, tops[-1] + _LAST_LAYER_MIN_KM) if tops[-1] >= _MIN_MOHO_KM else _MIN_MOHO_KM
+    bottoms = tops[1:] + [moho]
+    lines = []
+    for top, bot, p, s, r in zip(tops, bottoms, vp, vs, rho):
+        for z in (top, bot):
+            lines.append(f"{z:9.3f} {p:9.5f} {s:9.5f} {r / 1000.0:9.5f}")
+    lines.append("mantle")
+    lines += _template_below(template_nd, moho)
+    with open(path, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    return path
+
+
+def build_local_taup_model(model: dict, build_dir: str, template_nd: str = None):
+    """TauPyModel of the layered model (crust) + template mantle, built in `build_dir`.
+
+    :return: (TauPyModel, path of the .nd written)
+    """
+    import os
+    from obspy.taup import TauPyModel
+    from obspy.taup.taup_create import build_taup_model
+    if template_nd is None:
+        from surfquakecore import TT_DB_PATH
+        template_nd = TT_DB_PATH
+    os.makedirs(build_dir, exist_ok=True)
+    nd_path = write_local_nd(model, os.path.join(build_dir, "surfquake_source_model.nd"), template_nd)
+    import contextlib
+    import io
+    with contextlib.redirect_stdout(io.StringIO()):  # TauP prints its whole build log
+        build_taup_model(nd_path, output_folder=build_dir)
+    return TauPyModel(model=os.path.join(build_dir, "surfquake_source_model.npz")), nd_path
+
+
+# ---------------------------------------------------------------------------
 # focal mechanisms
 # ---------------------------------------------------------------------------
 _TIME_NAMES = ("date_id", "origin_time", "time", "datetime", "date")

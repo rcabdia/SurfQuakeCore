@@ -45,15 +45,10 @@ class EventRecord:
     strike: float = None
     dip: float = None
     rake: float = None
-    # NonLinLoc .hyp only: {(station_code, 'P'|'S'): takeoff angle (RDip, deg, 0 down / 180 up)}
-    # None for the events file (takeoff angles then come from iasp91 / vp_tt, vs_tt)
-    takeoff_angles: dict = None
-    # NonLinLoc .hyp only: {(station_code, 'P'|'S', pick time "%.3f" timestamp): residual Res [s]}
-    # a pick with |Res| > p/s_arrival_tolerance is replaced by the theoretical arrival
-    pick_residuals: dict = None
-    # NonLinLoc .hyp only: stations with at least one P or S pick of weight 0 (column Weight);
-    # their waveforms are not used to estimate source parameters
-    zero_weight_stations: set = None
+    # NonLinLoc .hyp only: {(station_code, 'P'|'S', pick time "%.3f" timestamp):
+    #                        {'res': Res [s], 'weight': Weight, 'takeoff': RDip [deg] or None, 'dist_km': SDist}}
+    # None for the events file (no picks: theoretical arrivals and model takeoff angles)
+    hyp_picks: dict = None
 
 
 # Example usage:
