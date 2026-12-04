@@ -17,10 +17,15 @@ def validate_dop_filter(config):
     if not 0 <= config['fmin'] < config['fmax']:
         raise ValueError("'fmin' must be >= 0 and smaller than 'fmax'")
 
-    for key in ('cycle', 'wlenf', 'pow', 'ell', 'zdeg', 'wdeg', 'BB', 'power', 'dop_min', 'taper'):
+    for key in ('cycle', 'wfac', 'wlenf', 'pow', 'ell', 'zdeg', 'wdeg', 'BB', 'power', 'dop_min',
+                'taper'):
         optional_type(config, key, (int, float))
-    for key in ('nfreq', 'wlen', 'nflen'):
+    for key in ('nfreq', 'nflen'):
         optional_type(config, key, int)
+    optional_type(config, 'wlen', (int, str))
+    if 'wlen' in config:
+        from surfquakecore.polarization.dop import parse_wlen
+        parse_wlen(config['wlen'])                      # 'auto' or an integer >= 1
     for key in ('flog', 'ave', 'use_inventory', 'keep_others'):
         optional_type(config, key, bool)
     optional_type(config, 'mode', str)
@@ -38,6 +43,8 @@ def validate_dop_filter(config):
         raise ValueError("'dop_min' must be in [0, 1)")
     if not 0 <= config.get('taper', 0.1) <= 0.5:
         raise ValueError("'taper' must be in [0, 0.5]")
-    if config.get('nfreq', 50) < 2 or config.get('wlen', 7) < 1 or config.get('nflen', 2) < 0:
-        raise ValueError("'nfreq' >= 2, 'wlen' >= 1 and 'nflen' >= 0")
+    if config.get('nfreq', 50) < 2 or config.get('nflen', 2) < 0:
+        raise ValueError("'nfreq' >= 2 and 'nflen' >= 0")
+    if config.get('wfac', 0.5) <= 0 or config.get('wlenf', 0.0) < 0:
+        raise ValueError("'wfac' must be > 0 and 'wlenf' >= 0")
     return True

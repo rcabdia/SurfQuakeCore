@@ -763,6 +763,59 @@ def estimate_phase_velocity(group_vel_ridge: np.ndarray,
 # 7.  Header extraction
 # ===========================================================================
 
+def extract_origin_time(tr: Trace):
+    """
+    Origin time of the event of an earthquake record, or None.
+
+    H5 (analysis_events / header editing): tr.stats.geodetic['otime'] (POSIX timestamp or date)
+    SAC: reference time + o   (reference time = starttime - b)
+    """
+    from obspy import UTCDateTime
+    geo = tr.stats.get('geodetic', None)
+    if geo is not None:
+        try:
+            ot = geo['otime'] if 'otime' in geo else getattr(geo, 'otime')
+            if ot is not None:
+                return UTCDateTime(ot)
+        except Exception:
+            pass
+    sac = tr.stats.get('sac', None)
+    if sac is not None:
+        o = sac.get('o', None)
+        if o is not None and float(o) != -12345.0:
+            return tr.stats.starttime - float(sac.get('b', 0.0)) + float(o)
+    return None
+
+
+def prepare_earthquake(tr: Trace, origin_time=None):
+    """
+    Earthquake record -> samples from the origin time on (time 0 = origin).
+
+    An event seismogram is causal: unlike an EGF it must not be folded, and the group
+    times must be counted from the origin time, not from the first sample or the
+    centre of the trace. Samples before the origin are dropped; if the record starts
+    after the origin, the gap is filled with zeros.
+
+    returns (data float64, t0) where t0 = time of the first sample after the origin
+    [s] (|t0| < dt/2, the origin rarely falls on a sample).
+    """
+    from obspy import UTCDateTime
+    ot = UTCDateTime(origin_time) if origin_time is not None else extract_origin_time(tr)
+    if ot is None:
+        raise ValueError(
+            f"{tr.id}: --source_type earthquake needs the origin time: "
+            "tr.stats.geodetic['otime'] (H5), SAC header 'o', or --origin_time")
+    dt = tr.stats.delta
+    if ot >= tr.stats.endtime:
+        raise ValueError(f"{tr.id}: the record ends before the origin time {ot}")
+    tr = tr.copy()
+    tr.trim(starttime=ot, pad=True, fill_value=0.0, nearest_sample=True)
+    t0 = float(tr.stats.starttime - ot)
+    if abs(t0) > 0.5 * dt + 1e-6:              # padding start not on the sample grid
+        t0 = 0.0
+    return tr.data.astype(np.float64), t0, ot
+
+
 def extract_distance(tr: Trace) -> Tuple[float, float, float]:
     """Extract (dist_km, azim, bazim) from H5 geodetic / mseed / SAC header."""
     if hasattr(tr.stats, 'geodetic'):
@@ -1339,7 +1392,9 @@ def cwt_ftan(filepath: str,
              force_dist_km: Optional[float] = None,
              wavelet_type: str = 'morlet',
              ffact: float = 1.0,
-             piover4: float = -1.0) -> dict:
+             piover4: float = -1.0,
+             source_type: str = 'egf',
+             origin_time=None) -> dict:
     """
     Full CWT/AFTAN-FTAN pipeline.
 
@@ -1365,6 +1420,13 @@ def cwt_ftan(filepath: str,
         Default 1.0 (same as original FORTRAN default).
 
     All other parameters are identical to the Morlet path.
+
+    source_type : 'egf' (default) — symmetric EGF / cross-correlation: the zero lag is the
+                  centre of the trace and `branch` (fold/causal/acausal) is applied.
+                  'earthquake' — event seismogram: no branch is extracted (branch is
+                  ignored); the record is cut at the origin time (time 0 = origin), read
+                  from tr.stats.geodetic['otime'] (H5), the SAC header 'o', or origin_time.
+    origin_time : optional origin time (UTCDateTime / ISO string) for earthquakes
 
     Returns
     -------
@@ -1398,12 +1460,24 @@ def cwt_ftan(filepath: str,
         except:
             print("No possible apply filter ", "tmin: ", tmin, "tmax: ", tmax)
 
-    # --- branch ---
-    raw  = tr.data.astype(np.float64)
-    raw -= np.mean(raw)
-    sei  = prepare_branch(raw, branch)
+    # --- branch (EGF) or cut at the origin time (earthquake) ---
+    source_type = str(source_type).lower().strip()
+    t0 = 0.0
+    if source_type == 'earthquake':
+        raw, t0, ot = prepare_earthquake(tr, origin_time)
+        raw -= np.mean(raw)
+        sei = raw.astype(np.float32)
+        branch = 'earthquake'
+        print(f"            earthquake: origin {ot}, record from "
+              f"{float(tr.stats.starttime - ot):+.1f} s; time 0 = origin (no folding)")
+    elif source_type == 'egf':
+        raw  = tr.data.astype(np.float64)
+        raw -= np.mean(raw)
+        sei  = prepare_branch(raw, branch)
+    else:
+        raise ValueError(f"source_type must be 'egf' or 'earthquake', got {source_type!r}")
     n    = len(sei)
-    t_arr = np.arange(n) * dt
+    t_arr = t0 + np.arange(n) * dt
 
     # --- phase-match filter (both paths) ---
     if use_pmf and pmf_ref_periods is not None and pmf_ref_vel is not None:
@@ -1445,7 +1519,7 @@ def cwt_ftan(filepath: str,
     elif wt_label == 'aftan':
         print(f"            AFTAN  T={tmin}-{tmax} s  nf={nf}  "
               f"ffact={ffact}  α={ffact*20*np.sqrt(dist_km/1000):.3f}")
-        aw     = AFTANWavelet(sei, dist_km=dist_km, t0=0.0, dt=dt,
+        aw     = AFTANWavelet(sei, dist_km=dist_km, t0=t0, dt=dt,
                                fmin=fmin, fmax=fmax, nf=nf,
                                ffact=ffact, piover4=piover4,
                                vmin=vmin, vmax=vmax)
@@ -1731,6 +1805,7 @@ def cwt_ftan(filepath: str,
         delta           = dist_km,
         dt              = dt,
         branch          = branch,
+        source_type     = source_type,
         trace           = tr,
         azim            = azim,
         bazim           = bazim,
@@ -1830,6 +1905,7 @@ def plot_cwt_ftan(result: dict,
       Panel 4 (right, narrow) — EGF waveform (Amplitude × Lag time)
     """
     try:
+        import matplotlib
         import matplotlib.pyplot as plt
         import matplotlib.gridspec as gridspec
         import matplotlib.ticker as ticker
@@ -1913,7 +1989,7 @@ def plot_cwt_ftan(result: dict,
     # ================================================================== #
     # Panel 2 — Phase velocity branches                                  #
     # ================================================================== #
-    cmap_br = plt.cm.get_cmap('tab10', len(k_vals))
+    cmap_br = matplotlib.colormaps['tab10'].resampled(max(len(k_vals), 1))
 
     # identify which ki corresponds to best_k so we can highlight it
     best_ki_plot = None
@@ -2018,9 +2094,13 @@ def plot_cwt_ftan(result: dict,
     ax_egf.set_xlabel('Amp.\n(norm.)', fontsize=8)
     ax_egf.yaxis.set_label_position('right')
     ax_egf.yaxis.tick_right()
-    ax_egf.set_ylabel('Lag [s]', fontsize=9)
-    lbl = {'fold': 'fold (avg)', 'causal': 'causal', 'acausal': 'acausal'}
-    ax_egf.set_title(f"EGF\n({lbl.get(branch, branch)})", fontsize=9)
+    if result.get('source_type', 'egf') == 'earthquake':
+        ax_egf.set_ylabel('Time after origin [s]', fontsize=9)
+        ax_egf.set_title("Seismogram\n(from origin)", fontsize=9)
+    else:
+        ax_egf.set_ylabel('Lag [s]', fontsize=9)
+        lbl = {'fold': 'fold (avg)', 'causal': 'causal', 'acausal': 'acausal'}
+        ax_egf.set_title(f"EGF\n({lbl.get(branch, branch)})", fontsize=9)
 
     fig.suptitle(title, fontsize=11, y=0.97)
     if show:

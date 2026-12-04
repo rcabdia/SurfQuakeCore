@@ -86,6 +86,10 @@ def _create_actions():
             name="ellipticity", run=_ellipticity,
             description="Rayleigh-wave ellipticity (H/V) with DOP-E (degree of polarization)."
         ),
+        "ellipplot": _CliActions(
+            name="ellipplot", run=_ellipplot,
+            description="Plot / re-filter saved ellipticity results (.ellip files)."
+        ),
         "locate": _CliActions(
             name="locate", run=_locate,
             description="Locate events using NonLinLoc."
@@ -253,7 +257,7 @@ def _command_groups():
         ],
         "Section 6: PPSD / Ambient Noise": [
             "ppsdDB", "ppsdPlot", "ant_create_dict",
-            "ant_process_matrix", "ant_cross_stack", "cwt_aftan", "ellipticity",
+            "ant_process_matrix", "ant_cross_stack", "cwt_aftan", "ellipticity", "ellipplot",
         ],
     }
 
@@ -2583,16 +2587,30 @@ def _ellipticity():
             surfquake ellipticity -p ./project.pkl -c ./configs/ellip_config.ini -o ./ellip_out \\
             -s "ARNO" -i ./metadata.xml
 
+        Components: Z/N/E (Z/1/2 and Z/Y/X are oriented with -i, or renamed), or already
+        rotated Z/R/T and L/Q/T (L/Q/T needs the inclination in the header). The azimuth of the
+        plane of motion is geographic for Z/N/E, or for Z/R/T with the back-azimuth in the header.
+
+        Instrument response: [Preprocess] remove_response = True (needs -i), with units,
+        pre_filt (auto = around [Band] f1-f2) and water_level.
+
+        DOP window: [DOP] wlen = auto (default) = wfac x cycle periods at every frequency;
+        wlen = <samples> or wlenf > 0 for the legacy DOP-E windows.
+
         Output (per station NET.STA.LOC.BAND):
             <id>_<start>.azi_dopm.asc   DOP-E file of every segment (same layout as the Fortran)
             <id>.hv.txt                 freq, n, median H/V, p16, p84
             <id>.hv.png                 H/V curve (if [Output] plot = True)
+            <id>.ellip                  all the H/V points (if [Output] pickle = True): re-plot
+                                        later with another DOP threshold / time window:
+                                        surfquake ellipplot -f <id>.ellip --dopm 0.85
 
         Key Arguments:
             -p, --project_file        [REQUIRED] Path to a saved project file
             -o, --output_folder       [REQUIRED] Directory for the results
             -c, --config_file         [REQUIRED] Ellipticity configuration (.ini)
-            -i, --inventory           [OPTIONAL] StationXML: orient Z/1/2 (OBS) sensors to Z/N/E
+            -i, --inventory           [OPTIONAL] StationXML: orient Z/1/2 (OBS) sensors to Z/N/E and
+                                      remove the response ([Preprocess] remove_response)
             -n, --net                 [OPTIONAL] Network code filter
             -s, --station             [OPTIONAL] Station code filter
             -ch, --channel            [OPTIONAL] Channel filter (keep the 3 components, e.g. "HH?")
@@ -2606,7 +2624,7 @@ def _ellipticity():
     arg_parse.add_argument("-o", "--output_folder", required=True, help="Folder for the results")
     arg_parse.add_argument("-c", "--config_file", required=True, help="Ellipticity config (.ini)")
     arg_parse.add_argument("-i", "--inventory", type=str, default=None,
-                           help="StationXML to orient the sensors to Z/N/E")
+                           help="StationXML to orient the sensors to Z/N/E / remove the response")
     arg_parse.add_argument("--span_seconds", type=int, default=86400,
                            help="Time span to split your dataset (in seconds), default 86400 s")
     arg_parse.add_argument("-n", "--net", help="Network code filter", type=str)
@@ -2647,6 +2665,80 @@ def _ellipticity():
     ell = Ellipticity(subprojects, make_abs(parsed_args.config_file), make_abs(parsed_args.output_folder),
                       inventory=inventory)
     ell.run()
+
+
+def _ellipplot():
+    from surfquakecore.polarization.ellipticity import EllipticityResult
+
+    arg_parse = ArgumentParser(
+        prog=f"{__entry_point_name} ellipplot",
+        description="Plot saved Rayleigh-wave ellipticity results (.ellip)",
+        formatter_class=RawDescriptionHelpFormatter,
+        epilog="""
+
+        Overview:
+        surfquake ellipticity writes one <id>.ellip file per station ([Output] pickle = True)
+        with every H/V point that passed DOP > dopm. This command plots the H/V curve again,
+        optionally with a stricter DOP threshold, a time window or other axes, and can write
+        the new curve as text. Several files of the same station (e.g. different months) on
+        the same frequency grid are merged into one curve.
+
+        In Python:
+            from surfquakecore.polarization.ellipticity import EllipticityResult
+            res = EllipticityResult.from_pickle("IU.ANMO.00.BH.ellip")
+            res.plot(); c = res.curve(dopm=0.85); t = res.table()
+
+        Usage Example:
+            surfquake ellipplot -f ./ellip_out/IU.ANMO.00.BH.ellip
+            surfquake ellipplot -f ./ellip_out/IU.ANMO.00.BH.ellip --dopm 0.85 --x period \\
+            --save_path ./figs --txt ./figs/ANMO_dop085.hv.txt
+            surfquake ellipplot -f ./jan/UP12.ellip ./feb/UP12.ellip --tmin "2023-01-15 00:00:00"
+
+        Key Arguments:
+            -f, --files        [REQUIRED] One or more .ellip files (merged into one curve)
+                --dopm         [OPTIONAL] DOP threshold, stricter than the one of the run
+                --tmin, --tmax [OPTIONAL] Time window of the points ('YYYY-MM-DD HH:MM:SS')
+                --x            [OPTIONAL] x axis: frequency (default) or period
+                --xscale       [OPTIONAL] log (default) or linear
+                --yscale       [OPTIONAL] log (default) or linear
+                --log_hv       [OPTIONAL] plot log10(H/V) on a linear axis
+                --no_cloud     [OPTIONAL] do not draw every H/V value (grey cloud)
+                --save_path    [OPTIONAL] folder or file to save the figure (default: show it)
+                --extension    [OPTIONAL] figure format when save_path is a folder (png)
+                --txt          [OPTIONAL] write the curve (freq n median p16 p84) to this file
+                --info         [OPTIONAL] print a summary of the file(s) and exit
+        """)
+    arg_parse.add_argument("-f", "--files", nargs="+", required=True, help=".ellip file(s)")
+    arg_parse.add_argument("--dopm", type=float, default=None, help="DOP threshold")
+    arg_parse.add_argument("--tmin", type=str, default=None, help="start of the time window")
+    arg_parse.add_argument("--tmax", type=str, default=None, help="end of the time window")
+    arg_parse.add_argument("--x", choices=["frequency", "period"], default="frequency")
+    arg_parse.add_argument("--xscale", choices=["log", "linear"], default="log")
+    arg_parse.add_argument("--yscale", choices=["log", "linear"], default="log")
+    arg_parse.add_argument("--log_hv", action="store_true", help="plot log10(H/V)")
+    arg_parse.add_argument("--no_cloud", action="store_true", help="hide the H/V values")
+    arg_parse.add_argument("--save_path", type=str, default=None, help="folder or file")
+    arg_parse.add_argument("--extension", type=str, default="png", help="figure format")
+    arg_parse.add_argument("--txt", type=str, default=None, help="write the curve as text")
+    arg_parse.add_argument("--info", action="store_true", help="print a summary and exit")
+    parsed_args = arg_parse.parse_args()
+
+    results = [EllipticityResult.from_pickle(make_abs(f)) for f in parsed_args.files]
+    for r in results:
+        print(f"[INFO] {r}")
+    if parsed_args.info:
+        return
+    res = results[0] if len(results) == 1 else EllipticityResult.merge(results)
+    sel = dict(dopm=parsed_args.dopm, tmin=parsed_args.tmin, tmax=parsed_args.tmax)
+    if parsed_args.txt:
+        res.write_txt(make_abs(parsed_args.txt), **sel)
+        print(f"[INFO] curve written to {parsed_args.txt}")
+    path = res.plot(make_abs(parsed_args.save_path) if parsed_args.save_path else None,
+                    x_axis=parsed_args.x, xscale=parsed_args.xscale, yscale=parsed_args.yscale,
+                    log_hv=parsed_args.log_hv, cloud=not parsed_args.no_cloud,
+                    extension=parsed_args.extension, **sel)
+    if path:
+        print(f"[INFO] figure saved to {path}")
 
 
 def _specplot():
@@ -4092,6 +4184,8 @@ Key Arguments:
   --wave                 [OPTIONAL] rayleigh|love                     (default: rayleigh)
   --plot                 [OPTIONAL] Save Frequency-Time map + dispersion curves in a PDF file for each pair
   --force_dist_km        [OPTIONAL] Override inter-station distance [km]
+  --source_type          [OPTIONAL] egf|earthquake                    (default: egf)
+  --origin_time          [OPTIONAL] Earthquake origin time (default: from the header)
 
 Parameter guide:
   --w              Morlet wavelet cycles. Lower (5-6) = better time resolution.
@@ -4133,7 +4227,14 @@ Source type / pi-over-four convention:
       earthquake-coda cross-correlations, and station-station interferometry.
 
   --source_type earthquake
-      Use for ordinary event-to-station earthquake seismograms.
+      Use for ordinary event-to-station earthquake seismograms. The record is NOT
+      folded (--branch is ignored): it is cut at the origin time, so group times are
+      counted from the origin. The origin time is read from tr.stats.geodetic['otime']
+      (H5 written by surfquake), from the SAC header 'o', or given with --origin_time.
+      The distance is the epicentral distance (geodetic / SAC dist).
+      Phase velocity from a single event record also contains the unknown source
+      phase, so the selected 2pi branch mostly follows the reference: trust the group
+      velocity, use the phase velocity with care.
 
 Reference:
 
@@ -4209,10 +4310,16 @@ Documentation:
         )
     )
 
+    arg_parse.add_argument("--origin_time", type=str, default=None,
+                           help="Earthquake origin time (e.g. 2011-03-11T05:46:24). Default: "
+                                "tr.stats.geodetic['otime'] (H5) or the SAC header 'o'")
+
     parsed = arg_parse.parse_args()
     input_path = make_abs(parsed.input)
     output_path = make_abs(parsed.output)
     os.makedirs(output_path, exist_ok=True)
+    if parsed.source_type == "earthquake" and parsed.branch != "fold":
+        print("[CWT-AFTAN] --branch is ignored for --source_type earthquake")
 
     # ------------------------------------------------------------------ #
     # Load reference model if requested                                   #
@@ -4276,7 +4383,9 @@ Documentation:
         force_dist_km=parsed.force_dist_km,
         wavelet_type=parsed.wavelet,
         ffact=parsed.ffact,
-        piover4=piover4)
+        piover4=piover4,
+        source_type=parsed.source_type,
+        origin_time=parsed.origin_time)
 
     # ------------------------------------------------------------------ #
     # Collect files: folder → batch, file → single                        #

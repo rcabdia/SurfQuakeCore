@@ -25,7 +25,19 @@ For every (time, centre frequency):
   3. DOP in a moving window of `wlen` samples (pi-ambiguity-safe mean vector, then
      (mean |proj|^pow)^pow, as in the Fortran) for a (linear) and for p (elliptical).
 
-Component order everywhere: index 0 = Z, 1 = N, 2 = E.
+DOP window (see dop_window_lengths)
+  wlen = 'auto' (default): wlen(f) = wfac * cycle / (f * dt) samples, i.e. a fixed fraction
+         of the S-transform window (2 sigma = cycle periods). The DOP then tests the same
+         number of independent polarization estimates (~ 2*wfac) at every frequency and for
+         any cycle. wfac = 0.5 -> 1.5 periods with cycle = 3. nocyc/mocyc (fixed Gaussian of
+         2 sigma = nocyc s): wlen = wfac * nocyc / dt. Odd, >= 3 samples.
+  wlen = <int>  : legacy fixed window in samples (DOP-E / Fortran default 7).
+  wlenf > 0     : legacy frequency-dependent window wlen = nint(wlenf * f2 / f); it overrides
+                  wlen (auto or numeric), as in the Fortran.
+
+Component order of the analysis arrays: index 0 = vertical (Z), 1 and 2 = horizontals
+(N, E, or R, T). Rotated streams (Z/R/T, L/Q/T) are accepted: see three_component_groups and
+analysis_frame.
 
 Deviations from the Fortran (deliberate, none change normal results)
   * float64 / complex128 instead of single precision.
@@ -48,6 +60,27 @@ from obspy import Stream
 
 TWOPI = 2.0 * math.pi
 DOP_MODES = ("rayleigh", "elliptical", "linear")
+# component systems accepted per 3-component sensor, in order of preference
+COMPONENT_SYSTEMS = ("ZNE", "ZRT", "LQT")
+WLEN_AUTO = "auto"
+WLEN_MIN_AUTO = 3
+
+
+def parse_wlen(wlen):
+    """'auto' (any case) or a positive integer number of samples (also given as a string)."""
+    if wlen is None:
+        return WLEN_AUTO
+    if isinstance(wlen, str):
+        s = wlen.strip().lower()
+        if s in ("", WLEN_AUTO, "none"):
+            return WLEN_AUTO
+        try:
+            wlen = float(s)
+        except ValueError:
+            raise ValueError(f"wlen must be 'auto' or a number of samples, got {wlen!r}")
+    if isinstance(wlen, bool) or not float(wlen).is_integer() or wlen < 1:
+        raise ValueError(f"wlen must be 'auto' or an integer >= 1, got {wlen!r}")
+    return int(wlen)
 
 
 def _nint(x):
@@ -60,52 +93,159 @@ def _nint(x):
 # =============================================================================
 # 1.  THREE-COMPONENT GROUPS  (SurfQuake standardisation / rotation)
 # =============================================================================
+class ComponentGroup(tuple):
+    """
+    One 3-component sensor: a tuple of 3 Traces in the order of `system`, plus the system.
+
+    system : 'ZNE' (vertical, north, east), 'ZRT' (vertical, radial, transverse) or
+             'LQT' (ray direction, SV, SH). Unpacks like the old (Z, N, E) tuples:
+             ``a, b, c = group``.
+    """
+
+    def __new__(cls, traces, system):
+        obj = super().__new__(cls, tuple(traces))
+        obj.system = system
+        return obj
+
+    def __getnewargs__(self):                     # keep `system` through copy / pickle
+        return tuple(self), self.system
+
+    @property
+    def id(self):
+        return self[0].id[:-1]
+
+    def data(self):
+        """(3, nsamp) float array in the order of `system`."""
+        return np.vstack([np.asarray(tr.data, float) for tr in self])
+
+    def header_angles(self):
+        """(back_azimuth, inclination) [deg] from the headers (None when not available)."""
+        from surfquakecore.data_processing.seismicUtils import SeismicUtils
+        baz = inc = None
+        for tr in self:
+            b, i = SeismicUtils.get_header_angles(tr)
+            baz = b if baz is None else baz
+            inc = i if inc is None else inc
+        return baz, inc
+
+
 def three_component_groups(stream: Stream, inventory=None, verbose: bool = False):
     """
-    Split a Stream into 3-component sensors with true Z/N/E codes.
+    Split a Stream into 3-component sensors: Z/N/E, Z/R/T or L/Q/T.
 
-    inventory : orient Z/1/2, Z/Y/X or misoriented sensors with the azimuth/dip of each
-                channel (SeismicUtils.rotate_to_zne_with_inventory). Without it, 1/2/Y/X
-                are only renamed to N/E (SeismicUtils.standardize_to_NE_components).
+    Sensors with seismometer axes (Z/N/E, Z/1/2, Z/Y/X ...) are standardised as before:
+    inventory -> oriented to true Z/N/E with the azimuth/dip of each channel
+    (SeismicUtils.rotate_to_zne_with_inventory); without it 1/2/Y/X are only renamed to N/E
+    (SeismicUtils.standardize_to_NE_components).
+
+    Already rotated sensors (Z/R/T after NE->RT, L/Q/T after ZNE->LQT) are kept as they are,
+    with their own channel codes. If a sensor holds more than one complete system the
+    preference is Z/N/E, then Z/R/T, then L/Q/T; the rest goes to `others`.
 
     Returns
     -------
-    groups : list of (Z, N, E) Traces, same delta, start time and length
-    others : Stream with the traces that do not belong to a complete Z/N/E group
+    groups : list of ComponentGroup (3 Traces: same delta, start time and length, + .system)
+    others : Stream with the traces that do not belong to a complete group
     """
     from surfquakecore.data_processing.seismicUtils import SeismicUtils
 
     st = stream.copy()
-    if inventory is not None:
-        st, _, _ = SeismicUtils.rotate_to_zne_with_inventory(st, inventory, verbose=verbose)
-    st = SeismicUtils.standardize_to_NE_components(st, verbose=verbose, auto_trim=True)
+    rotated = Stream([tr for tr in st if tr.stats.channel[-1:].upper() in "RTLQ"])
+    raw = Stream([tr for tr in st if tr.stats.channel[-1:].upper() not in "RTLQ"])
+    if len(raw):
+        if inventory is not None:
+            raw, _, _ = SeismicUtils.rotate_to_zne_with_inventory(raw, inventory, verbose=verbose)
+        raw = SeismicUtils.standardize_to_NE_components(raw, verbose=verbose, auto_trim=True)
 
     by_sensor = defaultdict(list)
-    for tr in st:
+    for tr in raw + rotated:
         s = tr.stats
         by_sensor[(s.network, s.station, s.location, s.channel[:2])].append(tr)
 
     groups, others = [], Stream()
     for key, traces in by_sensor.items():
-        comp = {tr.stats.channel[-1].upper(): tr for tr in traces}
-        if len(traces) != 3 or set(comp) != {"Z", "N", "E"}:
+        name = f"{'.'.join(key)}?"
+        count = defaultdict(int)
+        for tr in traces:
+            count[tr.stats.channel[-1].upper()] += 1
+        system = next((s for s in COMPONENT_SYSTEMS if all(count[c] == 1 for c in s)), None)
+        if system is None:
             others += Stream(traces)
             if verbose:
-                print(f"[WARN] {'.'.join(key)}?: not a Z/N/E group "
+                print(f"[WARN] {name}: not a Z/N/E, Z/R/T or L/Q/T group "
                       f"({sorted(tr.stats.channel for tr in traces)}), skipped")
             continue
-        z, n, e = comp["Z"], comp["N"], comp["E"]
-        dt = z.stats.delta
-        if any(abs(tr.stats.delta - dt) > 1e-4 * dt for tr in (n, e)) or \
-                any(abs(tr.stats.starttime - z.stats.starttime) >= dt / 10.0 for tr in (n, e)):
-            others += Stream(traces)
-            print(f"[WARN] {'.'.join(key)}?: different sampling or start time, skipped")
+        comp = {tr.stats.channel[-1].upper(): tr for tr in traces}
+        sel = [comp[c] for c in system]
+        rest = [tr for tr in traces if not any(tr is s for s in sel)]
+        if rest:
+            others += Stream(rest)
+            if verbose:
+                print(f"[WARN] {name}: using {'/'.join(system)}; "
+                      f"{', '.join(tr.stats.channel for tr in rest)} left unchanged")
+
+        dt = sel[0].stats.delta
+        if any(abs(tr.stats.delta - dt) > 1e-4 * dt for tr in sel[1:]):
+            others += Stream(sel)
+            print(f"[WARN] {name}: different sampling rates, skipped")
             continue
-        ns = min(z.stats.npts, n.stats.npts, e.stats.npts)
-        for tr in (z, n, e):
+        t0 = max(tr.stats.starttime for tr in sel)
+        t1 = min(tr.stats.endtime for tr in sel)
+        if t1 <= t0:
+            others += Stream(sel)
+            print(f"[WARN] {name}: no common time window, skipped")
+            continue
+        if any(tr.stats.starttime != t0 or tr.stats.endtime != t1 for tr in sel):
+            sel = [tr.copy().trim(t0, t1) for tr in sel]
+        if any(abs(tr.stats.starttime - sel[0].stats.starttime) >= dt / 10.0 for tr in sel[1:]):
+            others += Stream(sel)
+            print(f"[WARN] {name}: start times differ by a fraction of a sample, skipped")
+            continue
+        ns = min(tr.stats.npts for tr in sel)
+        for tr in sel:
             tr.data = np.asarray(tr.data[:ns], dtype=float)
-        groups.append((z, n, e))
+        groups.append(ComponentGroup(sel, system))
     return groups, others
+
+
+def analysis_frame(data, system, baz=None, inc=None, need_vertical=False, geographic=False):
+    """
+    Components on which the polarization is analysed: (vertical, h1, h2).
+
+    The elliptical and linear DOP only use the angles between polarization vectors, so they
+    do not change with any rotation of the three components. What changes is:
+      * the rayleigh mode (DOP-E) and the H/V need the true vertical as component 0
+        (need_vertical): L/Q/T is rotated back to Z/R/T with the inclination of the header;
+      * the azimuth of the plane of motion is geographic only in Z/N/E (geographic): Z/R/T
+        (and L/Q/T) are rotated back to Z/N/E when the back-azimuth is in the header,
+        otherwise the azimuth is measured from the radial direction.
+
+    data : (3, nsamp) in the order of `system`
+    returns (sigs (3, nsamp), frame) with frame 'ZNE', 'ZRT' or 'LQT' (component order of sigs)
+    """
+    from obspy.signal.rotate import rotate_lqt_zne, rotate_ne_rt, rotate_rt_ne
+
+    data = np.asarray(data, float)
+    if system == "ZNE":
+        return data, "ZNE"
+    if system == "ZRT":
+        if geographic and baz is not None:
+            n, e = rotate_rt_ne(data[1], data[2], baz)
+            return np.vstack([data[0], n, e]), "ZNE"
+        return data, "ZRT"
+    if system == "LQT":
+        if not (need_vertical or geographic):
+            return data, "LQT"
+        if inc is None:
+            raise ValueError("L/Q/T components: the inclination is needed to recover the vertical "
+                             "(stats.inclination or stats.geodetic); rotate to Z/R/T or Z/N/E "
+                             "instead, or use mode elliptical / linear")
+        z, n, e = rotate_lqt_zne(data[0], data[1], data[2], 0.0 if baz is None else baz, inc)
+        if geographic and baz is not None:
+            return np.vstack([z, n, e]), "ZNE"
+        r, t = rotate_ne_rt(n, e, 0.0 if baz is None else baz)
+        return np.vstack([z, r, t]), "ZRT"
+    raise ValueError(f"unknown component system {system!r}")
 
 
 # =============================================================================
@@ -270,8 +410,9 @@ class DopSettings:
     cycle: float = 3.0          # periods inside the 2-sigma Gaussian width (S-transform)
     nocyc: float = 0.0          # 2*std of a frequency-independent Gaussian [s] (alternative)
     mocyc: float = 0.0          # same in samples: nocyc = (mocyc-1)*dt
-    wlen: int = 7               # DOP window [samples]
-    wlenf: float = 0.0          # frequency-dependent window: wlen = nint(wlenf*f2/f)
+    wlen: object = WLEN_AUTO    # DOP window: 'auto' (wfac*cycle/(f*dt)) or [samples]
+    wfac: float = 0.5           # 'auto': window = wfac x the S-transform window (2 sigma)
+    wlenf: float = 0.0          # legacy frequency-dependent window: wlen = nint(wlenf*f2/f)
     pw: float = 4.0             # power of the projection
     nflen: int = 2              # 2*nflen+1 frequency bins averaged
     ave: bool = False           # average the spectral matrix instead of the spectra
@@ -287,6 +428,11 @@ class DopSettings:
         """nocyc/mocyc override cycle (as in the Fortran)."""
         if self.mode not in DOP_MODES:
             raise ValueError(f"mode must be one of {', '.join(DOP_MODES)}")
+        self.wlen = parse_wlen(self.wlen)
+        if self.wlen == WLEN_AUTO and not self.wlenf > 0 and not self.wfac > 0:
+            raise ValueError("wlen = 'auto' needs wfac > 0")
+        if self.wlenf < 0:
+            raise ValueError("wlenf must be >= 0 (0 = off)")
         if self.mocyc != 0.0:
             self.nocyc, self.cycle = (self.mocyc - 1.0) * dt, 0.0
         elif self.nocyc > 0.0:
@@ -299,6 +445,31 @@ class DopSettings:
         zd = math.degrees(math.atan(math.tan(math.radians(self.zdeg)) / self.BB)) if z_on else 90.0
         wd = math.degrees(math.atan(math.tan(math.radians(self.wdeg)) / self.BB)) if w_on else 90.0
         return z_on, math.radians(zd), w_on, math.radians(wd), TWOPI / 4.0 - math.radians(wd)
+
+
+def dop_window_lengths(fcents, dt, f2, cfg: DopSettings):
+    """
+    DOP window [samples] at every centre frequency, for a resolved DopSettings.
+
+      wlenf > 0     : nint(wlenf * f2 / f)                          (legacy, DOP-E)
+      wlen = 'auto' : wfac * cycle / (f * dt)  or  wfac * nocyc / dt   (odd, >= 3)
+      wlen = <int>  : wlen at every frequency                       (legacy, DOP-E)
+
+    returns (int array (nfreq,), description)
+    """
+    fcents = np.asarray(fcents, float)
+    if cfg.wlenf:
+        return _nint(float(cfg.wlenf) * f2 / fcents).reshape(-1), f"wlenf={cfg.wlenf:g}"
+    if cfg.wlen == WLEN_AUTO:
+        if cfg.cycle > 0.01:
+            x = cfg.wfac * cfg.cycle / (fcents * dt)
+            what = f"auto: {cfg.wfac:g} x cycle ({cfg.cycle:g}) periods"
+        else:
+            x = np.full(fcents.shape, cfg.wfac * cfg.nocyc / dt)
+            what = f"auto: {cfg.wfac:g} x nocyc ({cfg.nocyc:g} s)"
+        wl = 2 * _nint((np.asarray(x, float) - 1.0) / 2.0).reshape(-1) + 1     # nearest odd
+        return np.maximum(wl, WLEN_MIN_AUTO), what
+    return np.full(fcents.shape, int(cfg.wlen)), f"wlen={int(cfg.wlen)}"
 
 
 def dop_one_frequency(S, denom, wl, cfg: DopSettings, angles):
@@ -352,7 +523,8 @@ def dop_scan(sigs, dt, f1, f2, nfreq, flog, cfg: DopSettings, nsamp=None,
 
     sigs : (3, nsamp) real Z, N, E (NOT scaled; BB is applied here for the polarization).
     Returns (grid, results, cfg): results is a dict of (nsamp, nfreq[,3]) arrays
-        dop, lin, lin_s and (if keep_vectors) a, b, p ; plus n_bad.
+        dop, lin, lin_s and (if keep_vectors) a, b, p ; plus n_bad and wlen (nfreq,), the DOP
+        window [samples] used at every centre frequency.
     cfg is the resolved copy of the settings (cycle/nocyc, BB) actually used.
     """
     from surfquakecore.data_processing.wavelet import stransform, st_spectrum, gauss_dft_spectra
@@ -374,15 +546,18 @@ def dop_scan(sigs, dt, f1, f2, nfreq, flog, cfg: DopSettings, nsamp=None,
     nfreq = grid["nfreq"]
     nflen = cfg.nflen
     nflen2 = 2 * nflen + 1
-    awlenf = float(cfg.wlenf) * grid["f2"]
+    wlens, wlen_txt = dop_window_lengths(fcents, dt, grid["f2"], cfg)
 
     if verbose:
         print(f"DOP: nsamp={nsamp} dt={dt:g} df={df:.6g} f1={grid['f1']:.5g} f2={grid['f2']:.5g} "
               f"nfreq={nfreq} step={grid['dfstep']:.5g} nflen2={nflen2} mode={cfg.mode} "
               f"{'cycle=%g' % cfg.cycle if use_cycle else 'nocyc=%g' % cfg.nocyc} pow={cfg.pw:g}")
+        print(f"DOP window ({wlen_txt}): {int(wlens.min())}-{int(wlens.max())} samples = "
+              f"{wlens.min() * dt:g}-{wlens.max() * dt:g} s")
 
     shp = (nsamp, nfreq)
-    res = dict(dop=np.zeros(shp), lin=np.zeros(shp), lin_s=np.zeros(shp), n_bad=0)
+    res = dict(dop=np.zeros(shp), lin=np.zeros(shp), lin_s=np.zeros(shp), n_bad=0,
+               wlen=np.asarray(wlens, int))
     if keep_vectors:
         for key in ("a", "b", "p"):
             res[key] = np.zeros(shp + (3,))
@@ -416,7 +591,7 @@ def dop_scan(sigs, dt, f1, f2, nfreq, flog, cfg: DopSettings, nsamp=None,
             else:
                 denom = float(nflen2)
 
-        wl = _nint(awlenf / fcents[jf]) if cfg.wlenf else cfg.wlen
+        wl = int(wlens[jf])
         one = dop_one_frequency(S, denom, wl, cfg, angles)
         res["dop"][:, jf], res["lin"][:, jf], res["lin_s"][:, jf] = one["dop"], one["lin"], one["lin_s"]
         if keep_vectors:

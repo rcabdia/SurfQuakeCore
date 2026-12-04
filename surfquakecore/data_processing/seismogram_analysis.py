@@ -931,7 +931,9 @@ class StreamProcessing:
         """
         Degree-Of-Polarization filter of every 3-component sensor (Schimmel & Gallart, 2004).
         The S-transform of Z/N/E is weighted by DOP**power and inverted. With an inventory,
-        Z/1/2 sensors are oriented to Z/N/E first (use_inventory, default True).
+        Z/1/2 sensors are oriented to Z/N/E first (use_inventory, default True). Already
+        rotated Z/R/T and L/Q/T sensors are filtered as they are. DOP window: wlen = 'auto'
+        (default, wfac x cycle periods), a number of samples, or wlenf > 0 (legacy).
         """
         from surfquakecore.polarization.dop_filter import dop_filter_stream
 
@@ -941,7 +943,8 @@ class StreamProcessing:
                                  nfreq=step_config.get("nfreq", 50),
                                  flog=step_config.get("flog", False),
                                  cycle=step_config.get("cycle", 3.0),
-                                 wlen=step_config.get("wlen", 7),
+                                 wlen=step_config.get("wlen", "auto"),
+                                 wfac=step_config.get("wfac", 0.5),
                                  wlenf=step_config.get("wlenf", 0.0),
                                  pw=step_config.get("pow", 4.0),
                                  nflen=step_config.get("nflen", 2),

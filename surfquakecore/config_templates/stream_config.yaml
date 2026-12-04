@@ -164,10 +164,12 @@ Analysis:
 
 
   # --- dop_filter: Degree-Of-Polarization filter per 3-component station
-  #   (Schimmel & Gallart 2004). The S-transform of Z/N/E is weighted by
-  #   DOP**power and inverted: polarized energy is kept, noise is attenuated.
-  #   Needs Z-N-E (or Z-1-2, Z-Y-X); with -i metadata the sensors are oriented
-  #   with the inventory first. Output is band-limited to fmin-fmax.
+  #   (Schimmel & Gallart 2004). The S-transform of the 3 components is weighted
+  #   by DOP**power and inverted: polarized energy is kept, noise is attenuated.
+  #   Components: Z-N-E (or Z-1-2, Z-Y-X; with -i metadata the sensors are
+  #   oriented with the inventory first), or already rotated Z-R-T / L-Q-T,
+  #   which keep their channel codes (rayleigh mode on L-Q-T needs the
+  #   inclination in the header). Output is band-limited to fmin-fmax.
   #   Cost grows with npts x nfreq: cut / resample long records first.
   #   fmin, fmax:   band [Hz]                       (required)
   #   mode:         elliptical = any elliptical motion (default)
@@ -175,24 +177,34 @@ Analysis:
   #                 linear     = stable semi-major axis (body waves)
   #   nfreq, flog:  centre frequencies where the DOP is measured (log10 grid)
   #   cycle:        periods in the S-transform window (2 sigma). Default 3
-  #   wlen:         DOP time window [samples] (default 7); wlenf: window
-  #                 wlen = wlenf*fmax/f, grows with the period (0 = off)
+  #   wlen:         DOP time window. The DOP measures how stable the
+  #                 polarization stays over this window.
+  #                 'auto' (default): wfac x cycle periods at every frequency,
+  #                 i.e. wlen(f) = wfac*cycle/(f*dt) samples
+  #                 <int>: fixed number of samples (legacy DOP-E, e.g. 7)
+  #   wfac:         fraction of the S-transform window used by 'auto' (0.5 ->
+  #                 1.5 periods with cycle 3). Larger = harder test, less
+  #                 time resolution
+  #   wlenf:        legacy window wlen = wlenf*fmax/f samples (0 = off);
+  #                 if > 0 it overrides wlen
   #   pow:          power of the projection (4); nflen: 2*nflen+1 bins averaged (2)
   #   power:        weight = DOP**power (1 = DOP; larger = harder filter)
   #   dop_min:      weight 0 where DOP < dop_min (0 = off)
-  #   zdeg, wdeg:   angular filters of the rayleigh mode [deg] (>= 90 off)
+  #   zdeg, wdeg:   angular filters of the rayleigh mode [deg] (>= 90 off):
+  #                 plane vs vertical / semi-major axis vs horizontal-vertical
   #   inverse:      local = time-local inverse (default) | stockwell
   #   taper:        fraction of the band tapered at each edge (0.1)
 
 #  process_5:
 #    name: 'dop_filter'
-#    fmin: 0.05
-#    fmax: 1.0
-#    mode: 'elliptical'
-#    nfreq: 40
+#    fmin: 0.01
+#    fmax: 0.05
+#    mode: 'rayleigh'
+#    nfreq: 30
 #    flog: True
 #    cycle: 3.0
-#    wlen: 7
+#    wlen: 'auto'
+#    wfac: 0.5
 #    power: 2.0
 #    dop_min: 0.0
 

@@ -1813,8 +1813,8 @@ class AFTANWavelet:
         # ---- velocity axis of the map ----
         times    = tamp + np.arange(ncol + 2) * dt
         with np.errstate(divide='ignore', invalid='ignore'):
-            vel_axis = np.where(times + t0 > 1e-6,
-                                dist / (times + t0), np.nan)
+            # times already include t0 (tamp = nb*dt + t0)
+            vel_axis = np.where(times > 1e-6, dist / times, np.nan)
 
         # ---- ridge extraction with Tricks 3 & 4 ----
         grvel   = np.zeros(self._nf)

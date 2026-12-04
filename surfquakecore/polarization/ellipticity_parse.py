@@ -45,7 +45,11 @@ def load_ellipticity_configuration(config_file: str) -> EllipticityConfig:
 
         [DOP]
         cycle = 3
-        wlen = 7
+        wlen = auto
+
+        [Preprocess]
+        remove_response = True
+        units = VEL
 
     Only [Band] (f1, f2) is required; every other key / section takes its default.
     """

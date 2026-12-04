@@ -27,8 +27,9 @@ class DOP(BaseDataClass):
     cycle: float = 3.0                  # periods in the 2-sigma width of the S-transform window
     nocyc: float = 0.0                  # alternative: fixed Gaussian, 2*std [s]
     mocyc: float = 0.0                  # alternative: fixed Gaussian, in samples
-    wlen: int = 7                       # DOP window [samples]
-    wlenf: float = 0.0                  # frequency dependent window: wlen = nint(wlenf*f2/f)
+    wlen: str = "auto"                  # DOP window: auto (wfac x cycle periods) or [samples]
+    wfac: float = 0.5                   # auto: fraction of the S-transform window (2 sigma)
+    wlenf: float = 0.0                  # legacy: wlen = nint(wlenf*f2/f) (> 0 overrides wlen)
     pow: float = 4.0                    # power of the projection
     nflen: int = 2                      # 2*nflen+1 frequency bins averaged
     ave: bool = False                   # average the spectral matrix instead of the spectra
@@ -42,6 +43,10 @@ class EllipticityPreprocess(BaseDataClass):
     fmax: float = 0.0
     sampling_rate: float = 0.0          # optional resampling [Hz] (0 = off) to speed up
     segment_length: float = 0.0         # cut the records in windows of this length [s] (0 = off)
+    remove_response: bool = False       # remove the instrument response (needs the inventory)
+    units: str = "VEL"                  # DISP | VEL | ACC | DEF (output of remove_response)
+    pre_filt: str = "auto"              # auto (around f1-f2) | none | "f1,f2,f3,f4" [Hz]
+    water_level: float = 60.0           # [dB] (<= 0 = off)
 
 
 @dataclass
@@ -55,6 +60,8 @@ class EllipticityOutput(BaseDataClass):
     plot_xscale: str = "log"            # log or linear
     plot_yscale: str = "log"            # log or linear (H/V from noise is skewed: log suits it)
     log_hv: bool = False                # plot log10(H/V) on a linear y axis (plot_yscale ignored)
+    pickle: bool = True                 # <id>.ellip: EllipticityResult to re-plot / re-filter later
+    pickle_detail: str = "all"          # all = every attribute of each point | hv = time, freq, DOP, H/V
 
 
 @dataclass
