@@ -22,7 +22,7 @@ classifiers = [
 "Homepage" = "https://projectisp.github.io/surfquaketutorial.github.io/"
 
 [tool.setuptools.dynamic]
-readme = {file = ["README.md"]}
+readme = {file = ["README.md"], content-type = "text/markdown"}
 dependencies = {file = ["requirements.txt"]}
 
 [tool.setuptools.packages.find]
