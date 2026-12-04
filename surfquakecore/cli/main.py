@@ -1495,7 +1495,7 @@ def _mti():
     Key Arguments:
         -i, --inventory_file    [REQUIRED] Path to station metadata file
         -p, --project_file      [REQUIRED] Path to the project file with waveforms and event metadata
-        -c, --config_file       [REQUIRED] INI configuration file for inversion settings
+        -c, --config_folder       [REQUIRED] Path to the folder with the inversion settings configuration files
         -o, --output_dir        [REQUIRED] Output directory for inversion results
         -s, --save_plots        [OPTIONAL] If set, saves plots of MT solutions and fits
             --save_green        [OPTIONAL] If set, green functions are saved at output_dir/green
@@ -1520,7 +1520,7 @@ def _mti():
     arg_parse.add_argument("-p", "--path_to_project_file", help="Project file generated previoussly with surfquake "
                                                                 "project", type=str, required=True)
 
-    arg_parse.add_argument("-c", "--config_files_path", help="Path to the folder containing all config files "
+    arg_parse.add_argument("-c", "--config_folder", help="Path to the folder containing all config files "
                                                              "(one per event)", type=str, required=True)
 
     arg_parse.add_argument("-o", "--output_dir_path", help="Path to output_directory ", type=str,

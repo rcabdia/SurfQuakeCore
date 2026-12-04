@@ -666,12 +666,13 @@ class BombarderoDialog(QDialog):
         left = (self.WIDTH - width) // 2
         top = self.MY + 128
         box = QRect(left, top, width, height)
-        p.fillRect(box, self._ink[0])
-        p.setPen(QPen(self._ink[24], 3))
+        p.fillRect(box, self._ink[24])     # light yellow box
+        p.setPen(QPen(self._ink[1], 3))    # dark blue frame
+        p.setBrush(Qt.NoBrush)             # stop drawRect from re-filling the box
         p.drawRect(box)
         title = "PAUSED" if self.game.status == "paused" else "GAME OVER"
         self._pixel_text(p, left + (width - len(title) * 18) // 2,
-                         top + 22, title, ink=18, scale=3)
+                         top + 22, title, ink=1, scale=3)
         if self.game.status == "paused":
             lines = (
                 "GAME PAUSED",
@@ -687,7 +688,7 @@ class BombarderoDialog(QDialog):
         for i, line in enumerate(lines):
             self._pixel_text(p, left + (width - len(line) * 12) // 2,
                              top + 83 + i * 28, line,
-                             ink=26 if i != 2 else 24, scale=2)
+                             ink=1, scale=2)
 
     def paintEvent(self, event) -> None:
         p = QPainter(self)
