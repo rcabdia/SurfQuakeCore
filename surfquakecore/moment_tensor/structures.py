@@ -72,7 +72,11 @@ class MomentTensorInversionConfig(BaseDataClass):
     inversion_parameters: InversionParameters
     signal_processing_parameters: SignalProcessingParameters = field(default_factory=SignalProcessingParameters)
 
-
+    def __post_init__(self):
+        # Negative depths (e.g. above sea level) make the inversion fail: force 1 km
+        if self.depth_km < 0:
+            self.depth_km = 1.0
+            
 @dataclass
 class MomentTensorCentroid(BaseDataClass):
     time: datetime = field(default_factory=datetime.now)
