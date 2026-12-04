@@ -38,7 +38,11 @@ class Cast:
             # no need to cast.
             return value
         try:
-            if _type == bool:
+            if isinstance(_type, types.GenericAlias):
+                # Must go before any issubclass(): list[X] is not a class in Python >= 3.11
+                item_type = get_args(_type)[0]
+                value = [Cast(v, item_type) for v in value]
+            elif _type == bool:
                 value = json.loads(value.lower()) if isinstance(value, (str, bytes)) else bool(value)
             elif _type == str:
                 if isinstance(value, bytes):
@@ -57,9 +61,6 @@ class Cast:
                 value = json.loads(value) if isinstance(value, (str, bytes)) else _type(value)
             elif issubclass(_type, tuple):
                 value = cls.cast_str_tuple(value) if isinstance(value, (str, bytes)) else _type(value)
-            elif isinstance(_type, types.GenericAlias):
-                item_type = get_args(_type)[0]
-                value = [Cast(v, item_type) for v in value]
             elif issubclass(_type, datetime):
                 value = dateutil.parser.parse(Cast(value, str))
             else:
