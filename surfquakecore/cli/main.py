@@ -126,6 +126,10 @@ def _create_actions():
             name="plotmap", run=_plotmap,
             description="Seismicity map of a QuakeML catalog."
         ),
+        "cat_stats": _CliActions(
+            name="cat_stats", run=_cat_stats,
+            description="Time evolution of a catalog: rate, magnitude, depth, b-value (and video)."
+        ),
         "buildmticonfig": _CliActions(
             name="buildmticonfig", run=_buildmticonfig,
             description="Generate MTI config files from a catalog + template."
@@ -240,7 +244,7 @@ def _print_main_help(actions: dict):
 def _command_groups():
     return {
         "Section 1: Project / Metadata / Catalog": [
-            "project", "make_config", "config", "csv2xml", "buildcatalog", "buildmticonfig", "plotmap"
+            "project", "make_config", "config", "csv2xml", "buildcatalog", "buildmticonfig", "plotmap", "cat_stats"
         ],
         "Section 2: Waveform Processing / Inspection": ["quick", "info", "explore",
                                                         "processing", "processing_daily",
@@ -470,6 +474,7 @@ def _make_config():
         coin_config      -> Template for Coincidence Trigger
         ellip_config     -> Template for Rayleigh-wave ellipticity (DOP-E)
         map_config       -> Template for the seismicity map (plotmap)
+        stats_config     -> Template for the time evolution of the seismicity (cat_stats)
         nll_config       -> Template for locate events
         sspec_config     -> Template for source parameters estimation (SourceSpec: Mw, Ml, Q...)
         mti_config       -> Template for Moment Tensor Inversion
@@ -483,7 +488,7 @@ def _make_config():
     available_configs = ["typical_config", "config_all", "stream_config", "spectral_config", "events",
                          "plotting_config", "script_template", "coin_config", "real_config", "nll_config", "mti_config",
                          "ch_functions", "script_air_1", "script_air_2", "script_air_3", "test_sign_config",
-                         "sspec_config", "ellip_config", "map_config"]
+                         "sspec_config", "ellip_config", "map_config", "stats_config"]
 
     arg_parse.add_argument("-c", "--config_type", help="Config type name", type=str, required=True)
 
@@ -1495,7 +1500,7 @@ def _mti():
     Key Arguments:
         -i, --inventory_file    [REQUIRED] Path to station metadata file
         -p, --project_file      [REQUIRED] Path to the project file with waveforms and event metadata
-        -c, --config_folder       [REQUIRED] Path to the folder with the inversion settings configuration files
+        -c, --config_folder     [REQUIRED] Path to the folder with the inversion settings configuration files
         -o, --output_dir        [REQUIRED] Output directory for inversion results
         -s, --save_plots        [OPTIONAL] If set, saves plots of MT solutions and fits
             --save_green        [OPTIONAL] If set, green functions are saved at output_dir/green
@@ -1784,6 +1789,65 @@ def _plotmap():
                  show=parsed_args.show or output is None, save_catalog=make_abs(parsed_args.save_catalog))
     except (FileNotFoundError, ValueError) as error:
         print(f"plotmap: {error}")
+        sys.exit(1)
+
+
+def _cat_stats():
+    arg_parse = ArgumentParser(
+        prog=f"{__entry_point_name} cat_stats",
+        description="Time evolution of the seismicity of a QuakeML catalog.",
+        formatter_class=RawDescriptionHelpFormatter,
+        epilog="""
+    Overview:
+        Figure with four panels sharing the time axis:
+            a) events per time bin and cumulative number
+            b) magnitude of each event and cumulative seismic moment
+            c) depth (colour = depth, size = magnitude)
+            d) b-value (Aki-Utsu) and magnitude of completeness in a sliding window of events
+        The b-value series is also written next to the figure (<figure>_bvalues.csv).
+        Optionally, a video of the map in which each event flashes when it occurs and fades with its age.
+        Event filters, figure and video options go in the config file:
+            surfquake make_config -c stats_config -o ./configs
+
+    Usage Example:
+        surfquake cat_stats -q ./catalog/catalog.xml -c ./configs/stats_config.ini -o ./stats.png
+        surfquake cat_stats -q ./catalog/catalog.xml -o ./stats.png -v ./evolution.mp4 -i ./stations.xml
+
+    Key Arguments:
+        -q, --quakeml     QuakeML catalog (catalog_obj.pkl also accepted)
+        -c, --config      [OPTIONAL] stats_config.ini (defaults for everything not given)
+        -o, --output      [OPTIONAL] Figure file (png, pdf, svg, jpg)
+        -v, --video       [OPTIONAL] Video file: .mp4 (needs ffmpeg, otherwise a .gif is written) or .gif
+        -i, --inventory   [OPTIONAL] Station metadata to show the stations in the video
+        --show            [OPTIONAL] Open the interactive figure (default when -o and -v are not given)
+    """
+    )
+    arg_parse.add_argument("-q", "--quakeml", help="QuakeML catalog", type=str, required=True)
+    arg_parse.add_argument("-c", "--config", help="stats_config.ini", type=str, required=False, default=None)
+    arg_parse.add_argument("-o", "--output", help="Figure file", type=str, required=False, default=None)
+    arg_parse.add_argument("-v", "--video", help="Video file (.mp4 or .gif)", type=str, required=False,
+                           default=None)
+    arg_parse.add_argument("-i", "--inventory", help="Station metadata file (video)", type=str, required=False,
+                           default=None)
+    arg_parse.add_argument("--show", help="Open the interactive figure", action="store_true")
+    parsed_args = arg_parse.parse_args()
+
+    import logging
+    from surfquakecore.seismic_plot.cat_stats import cat_stats
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+    for noisy in ("owslib", "urllib3", "matplotlib", "PIL"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+
+    output, video = make_abs(parsed_args.output), make_abs(parsed_args.video)
+    for path in (output, video):
+        if path:
+            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    try:
+        cat_stats(make_abs(parsed_args.quakeml), config=make_abs(parsed_args.config), output=output,
+                  video=video, inventory=make_abs(parsed_args.inventory),
+                  show=parsed_args.show or (output is None and video is None))
+    except (FileNotFoundError, ValueError) as error:
+        print(f"cat_stats: {error}")
         sys.exit(1)
 
 

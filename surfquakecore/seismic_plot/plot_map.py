@@ -169,7 +169,8 @@ class MapConfig:
     }
 
     @classmethod
-    def from_file(cls, path: Optional[str]) -> "MapConfig":
+    def from_file(cls, path: Optional[str], other_sections=()) -> "MapConfig":
+        """other_sections: sections read by another tool from the same file (e.g. cat_stats), not reported."""
         cfg = cls()
         if path is None:
             return cfg
@@ -181,6 +182,8 @@ class MapConfig:
         parser.read(path)
         types = {f.name: f.type for f in fields(cls)}
         for section in parser.sections():
+            if section in other_sections:
+                continue
             if section not in cls._SECTIONS:
                 log.warning(f"map config: unknown section [{section}] ignored")
                 continue
@@ -657,9 +660,10 @@ class SeismicMap:
             lat0, lat1 = c - 0.1, c + 0.1
         return [max(lon0, -180.0), min(lon1, 180.0), max(lat0, -90.0), min(lat1, 90.0)]
 
-    def _add_basemap(self, extent, basemap):
+    def _add_basemap(self, extent, basemap, static=False):
+        """static: GEBCO fetched once as an image (for animations, instead of tiles requested at every draw)."""
         if basemap == "gebco":
-            if self._add_wms(extent):
+            if self._add_wms(extent, static=static):
                 return "gebco"
             log.warning("GEBCO not available: simple land / sea map instead")
         if self._add_natural_earth():
@@ -669,7 +673,7 @@ class SeismicMap:
         self.ax.set_facecolor(self.cfg.sea_color)
         return "none"
 
-    def _add_wms(self, extent) -> bool:
+    def _add_wms(self, extent, static=False) -> bool:
         cfg = self.cfg
         try:
             from owslib.wms import WebMapService
@@ -689,7 +693,20 @@ class SeismicMap:
             content = answer.read()
             from PIL import Image
             Image.open(io.BytesIO(content)).verify()
-            self.ax.add_wms(wms=cfg.wms_url, layers=[cfg.wms_layer], zorder=0)
+            if static:
+                import cartopy.crs as ccrs
+                self.fig.canvas.draw()
+                w_px, h_px = (int(v) for v in self.ax.bbox.size)
+                image = wms.getmap(layers=[cfg.wms_layer], srs="EPSG:4326",
+                                   bbox=(extent[0], extent[2], extent[1], extent[3]),
+                                   size=(max(64, w_px * 2), max(64, h_px * 2)), format="image/png",
+                                   timeout=cfg.wms_timeout)
+                picture = Image.open(io.BytesIO(image.read())).convert("RGB")
+                self.ax.imshow(np.asarray(picture), origin="upper", extent=extent, transform=ccrs.PlateCarree(),
+                               zorder=0, interpolation="bilinear")
+                self.ax.set_extent(extent, crs=ccrs.PlateCarree())
+            else:
+                self.ax.add_wms(wms=cfg.wms_url, layers=[cfg.wms_layer], zorder=0)
             log.info(f"basemap: {cfg.wms_layer} from {cfg.wms_url}")
             return True
         except Exception as error:
@@ -763,13 +780,14 @@ class SeismicMap:
         self.n_stations = len(names)
         log.info(f"{len(names)} stations plotted")
 
-    def _gridlines(self):
+    def _gridlines(self, bottom_labels=None):
         import cartopy.crs as ccrs
         gl = self.ax.gridlines(crs=ccrs.PlateCarree(), draw_labels=True, linewidth=0.4, color="gray", alpha=0.5,
                                linestyle="--")
         gl.right_labels = False
-        if self.cfg.cross_sections:
-            gl.bottom_labels = False  # the longitude cross-section below has the longitude axis
+        if bottom_labels is None:
+            bottom_labels = not self.cfg.cross_sections  # the longitude section below has the longitude axis
+        gl.bottom_labels = bottom_labels
 
     # ---- focal mechanisms -----------------------------------------------------
     def _chosen_mechanisms(self, info: _EventInfo):
@@ -978,3 +996,4 @@ def plot_map(quakeml: str, config: Optional[str] = None, inventory: Optional[str
     if show:
         plt.show()
     return sm
+
