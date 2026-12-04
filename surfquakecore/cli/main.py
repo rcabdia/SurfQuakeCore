@@ -1791,114 +1791,97 @@ def _buildmticonfig():
     from surfquakecore.moment_tensor.mti_parse import BuildMTIConfigs
 
     arg_parse = ArgumentParser(
-        prog=f"{__entry_point_name} Create mti_config.ini from catalog and template",
-        description="Automatically generate MTI config files from a catalog query.",
+        prog=f"{__entry_point_name} buildmticonfig",
+        description="Write one MTI config (.ini) per catalog event, from a template.",
         formatter_class=RawDescriptionHelpFormatter,
         epilog="""
-
     Overview:
-        The `buildmticonfig` tool creates multiple `mti_config.ini` files using:
-            - A catalog file (e.g., QuakeML or ObsPy Catalog)
-            - A template configuration file for MTI
-            - Optional filters (time, location, magnitude, depth)
+        The `buildmticonfig` tool writes one MTI config file per event of a catalog:
+            - [ORIGIN] (date, lat, lon, depth, Mw) is taken from the event (preferred origin; Mw or 3.0)
+            - stations, channels and inversion / processing parameters are copied from the template
+        The files are named dd_mm_YYYY_HHMMSS.ini and can be run in batch with: surfquake mti -c <output_folder>
 
-        This is useful to prepare inversion configs for multiple events in batch.
+        Every filter is optional: a bound not given is not applied, so with no filter every event is written.
+        If -g or -p is given, events without magnitude are left out.
 
     Usage Example:
-        surfquake buildmticonfig -c ./catalog.xml -t ./mti_template.ini -o ./generated_configs \\
-            -s "01/01/2024, 00:00:00.000" -e "01/02/2024, 00:00:00.000" -l 34.0 -a 36.0 \\
-            -d -118.0 -k -116.0 -w 0 -f 20 -g 2.5 -p 6.0
+        All events:
+            surfquake buildmticonfig -c ./catalog/catalog.xml -t ./mti_template.ini -o ./mti_configs
 
-    Key Arguments:
-        -c, --catalog_file       Path to input event catalog file (QuakeML or ObsPy)
-        -t, --template_file      Path to MTI config template (.ini)
-        -o, --output_dir         Directory where MTI configs will be written
+        Filtered:
+            surfquake buildmticonfig -c ./catalog/catalog.xml -t ./mti_template.ini -o ./mti_configs \\
+                -s "01/01/2024, 00:00:00.000" -e "01/02/2024, 00:00:00.000" -l 34.0 -a 36.0 \\
+                -d -118.0 -k -116.0 -w 0 -f 20 -g 2.5 -p 6.0
 
-    Optional Filters:
-        -s, --start_time         Start date (format: %d/%m/%Y, %H:%M:%S.%f)
-        -e, --end_time           End date (same format)
-        -l, --lat_min            Minimum latitude
-        -a, --lat_max            Maximum latitude
-        -d, --lon_min            Minimum longitude
-        -k, --lon_max            Maximum longitude
-        -w, --depth_min          Minimum depth (km)
-        -f, --depth_max          Maximum depth (km)
-        -g, --mag_min            Minimum magnitude
-        -p, --mag_max            Maximum magnitude
+    Required Arguments:
+        -c, --catalog_file_path     Catalog: catalog.xml (QuakeML) or catalog_obj.pkl, e.g. from buildcatalog
+        -t, --mti_config_template   MTI config template (.ini)
+        -o, --output_folder         Folder for the MTI configs (created if it does not exist)
+
+    Optional Filters (bound not given = no limit):
+        -s, --starttime   Start time, format "%d/%m/%Y, %H:%M:%S.%f"
+        -e, --endtime     End time, same format
+        -l, --lat_min     Minimum latitude
+        -a, --lat_max     Maximum latitude
+        -d, --lon_min     Minimum longitude
+        -k, --lon_max     Maximum longitude
+        -w, --depth_min   Minimum depth [km]
+        -f, --depth_max   Maximum depth [km]
+        -g, --mag_min     Minimum magnitude (preferred magnitude)
+        -p, --mag_max     Maximum magnitude (preferred magnitude)
 
     Documentation:
         https://projectisp.github.io/surfquaketutorial.github.io/utils/
     """
     )
 
-    arg_parse.add_argument("-c", "--catalog_file_path", help="file to catalog.pkl file", type=str,
-                           required=True)
+    required = arg_parse.add_argument_group("required arguments")
+    required.add_argument("-c", "--catalog_file_path", help="catalog.xml (QuakeML) or catalog_obj.pkl",
+                          type=str, required=True)
+    required.add_argument("-t", "--mti_config_template", help="MTI config template (.ini)", type=str,
+                          required=True)
+    required.add_argument("-o", "--output_folder", help="folder for the MTI configs (.ini)", type=str,
+                          required=True)
 
-    arg_parse.add_argument("-t", "--mti_config_template", help="mti_config template file", type=str,
-                           required=True)
-
-    arg_parse.add_argument("-o", "--output_folder", help="output folder path to save the mti config .ini "
-                                                         "files", type=str, required=True)
-
-    arg_parse.add_argument("-s", "--starttime", help="starttime to filter the catalog",
-                           type=str, required=False)
-
-    arg_parse.add_argument("-e", "--endtime", help="endtime to filter the catalog",
-                           type=str, required=False)
-
-    arg_parse.add_argument("-l", "--lat_min", help="minimum latitude filter to apply a geographic "
-                                                   "filter to the catalog",
-                           type=float, required=False)
-
-    arg_parse.add_argument("-a", "--lat_max", help="maximum latitude filter to apply a geographic filter "
-                                                   "to the catalog",
-                           type=float, required=False)
-
-    arg_parse.add_argument("-d", "--lon_min", help="maximum longitude filter to apply a geographic filter "
-                                                   "to the catalog",
-                           type=float, required=False)
-
-    arg_parse.add_argument("-k", "--lon_max", help="maximum longitude filter to apply a geographic filter "
-                                                   "to the catalog",
-                           type=float, required=False)
-
-    arg_parse.add_argument("-w", "--depth_min", help="minimum depth [km] filter to apply a geographic filter "
-                                                     "to the catalog", type=float, required=False)
-
-    arg_parse.add_argument("-f", "--depth_max", help="maximum depth [km] filter to apply a geographic filter "
-                                                     "to the catalog", type=float, required=False)
-
-    arg_parse.add_argument("-g", "--mag_min", help="minimum magnitude filter to apply a geographic filter "
-                                                   "to the catalog", type=float, required=False)
-
-    arg_parse.add_argument("-p", "--mag_max", help="maximum magnitude filter to apply a geographic filter "
-                                                   "to the catalog", type=float, required=False)
+    filters = arg_parse.add_argument_group("optional filters (a bound not given is not applied)")
+    filters.add_argument("-s", "--starttime", help='start time, "%%d/%%m/%%Y, %%H:%%M:%%S.%%f"', type=str,
+                         default=None)
+    filters.add_argument("-e", "--endtime", help='end time, "%%d/%%m/%%Y, %%H:%%M:%%S.%%f"', type=str,
+                         default=None)
+    filters.add_argument("-l", "--lat_min", help="minimum latitude", type=float, default=None)
+    filters.add_argument("-a", "--lat_max", help="maximum latitude", type=float, default=None)
+    filters.add_argument("-d", "--lon_min", help="minimum longitude", type=float, default=None)
+    filters.add_argument("-k", "--lon_max", help="maximum longitude", type=float, default=None)
+    filters.add_argument("-w", "--depth_min", help="minimum depth [km]", type=float, default=None)
+    filters.add_argument("-f", "--depth_max", help="maximum depth [km]", type=float, default=None)
+    filters.add_argument("-g", "--mag_min", help="minimum magnitude", type=float, default=None)
+    filters.add_argument("-p", "--mag_max", help="maximum magnitude", type=float, default=None)
 
     parsed_args = arg_parse.parse_args()
-    print(parsed_args)
 
-    if os.path.isdir(make_abs(parsed_args.output_folder)):
-        pass
-    else:
-        try:
-            os.makedirs(make_abs(parsed_args.output_folder))
-        except Exception as error:
-            print("An exception occurred:", error)
+    output_folder = make_abs(parsed_args.output_folder)
+    os.makedirs(output_folder, exist_ok=True)
 
-    print("Querying Catalog --> ", parsed_args.lat_min, parsed_args.lat_max, parsed_args.lon_min, parsed_args.lon_max,
-          parsed_args.depth_min, parsed_args.depth_max, parsed_args.mag_min, parsed_args.mag_max)
+    filter_args = {key: getattr(parsed_args, key) for key in
+                   ("starttime", "endtime", "lat_min", "lat_max", "lon_min", "lon_max",
+                    "depth_min", "depth_max", "mag_min", "mag_max")}
+    active = {key: value for key, value in filter_args.items() if value is not None}
+    print("Catalog filters:", active if active else "none (all events)")
 
-    bmc = BuildMTIConfigs(catalog_file_path=make_abs(parsed_args.catalog_file_path),
-                          mti_config=make_abs(parsed_args.mti_config_template),
-                          output_path=make_abs(parsed_args.output_folder))
+    try:
+        bmc = BuildMTIConfigs(catalog_file_path=make_abs(parsed_args.catalog_file_path),
+                              mti_config=make_abs(parsed_args.mti_config_template),
+                              output_path=output_folder)
+        bmc.write_mti_ini_file(**filter_args)
+    except (FileNotFoundError, ValueError) as error:
+        print(f"buildmticonfig: {error}")
+        sys.exit(1)
 
-    bmc.write_mti_ini_file(starttime=parsed_args.starttime, endtime=parsed_args.endtime,
-                           lat_min=float(parsed_args.lat_min),
-                           lat_max=float(parsed_args.lat_max), lon_min=float(parsed_args.lon_min),
-                           lon_max=float(parsed_args.lon_max),
-                           depth_min=float(parsed_args.depth_min), depth_max=float(parsed_args.depth_max),
-                           mag_min=float(parsed_args.mag_min),
-                           mag_max=float(parsed_args.mag_max))
+    n_events = len(bmc.catalog) if bmc.catalog is not None else 0
+    if n_events == 0:
+        print("buildmticonfig: no event passes the filters, no MTI config written")
+        sys.exit(1)
+    print(f"{n_events} MTI config(s) written in {output_folder}")
 
 
 def _processing():
