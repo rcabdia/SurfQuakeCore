@@ -916,13 +916,18 @@ class PlotProj:
                     return result  # 'p' (picking mode), 'exit', ...
                 # A processing command (filter, cut, rotate, n/b pages...) changed the
                 # traces: redraw them and stay in the prompt, with the new plot locked.
-                self._unlock_window(keep_prompt_open=True)
-                self._redraw_frozen()
-                self._lock_window()
+                self._refresh_from_prompt()
                 print("[INFO] Plot updated. The command prompt is still active "
                       "('p' to return to picking mode).")
         finally:
             self._unlock_window()
+
+    def _refresh_from_prompt(self):
+        """Redraw the plot while the command prompt goes on (window stays locked).
+        Used between prompt commands and between the commands of a macro."""
+        self._unlock_window(keep_prompt_open=True)
+        self._redraw_frozen()
+        self._lock_window()
 
     def _redraw_frozen(self):
         """Redraw the current plot type and page without entering picking mode

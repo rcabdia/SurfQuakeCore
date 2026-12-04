@@ -81,6 +81,8 @@ class PlotCommandPrompt:
             "save_tf": self._cmd_save_tf,
             "info": self.plot_command_prompt,
             "runpy": self._cmd_post_script,
+            "macro": self._cmd_macro,
+            "batch": self._cmd_macro,
             "help": self._cmd_help,
             "exit": self._cmd_exit,
             "history": self._cmd_history,
@@ -195,12 +197,7 @@ class PlotCommandPrompt:
                 if not cmd_line:
                     continue
 
-                # shlex keeps quoted values together, e.g.
-                # cut --start "2023-01-01 12:00:00" --end "2023-01-01 12:01:00"
-                try:
-                    parts = shlex.split(cmd_line)
-                except ValueError:  # unbalanced quotes -> plain split
-                    parts = cmd_line.split()
+                parts = self._parse_line(cmd_line)
                 if not parts:
                     continue
                 cmd = parts[0].lower()
@@ -214,6 +211,128 @@ class PlotCommandPrompt:
                 print(f"[ERROR] Command failed: {e}")
 
         return self._exit_code
+
+    @staticmethod
+    def _parse_line(line, comments=False):
+        """
+        Split a command line. shlex keeps quoted values together, e.g.
+        cut --start "2023-01-01 12:00:00" --end "2023-01-01 12:01:00".
+        comments=True: '#' starts a comment (macro files).
+        """
+        try:
+            return shlex.split(line, comments=comments)
+        except ValueError:  # unbalanced quotes -> plain split
+            if comments:
+                line = line.split("#", 1)[0]
+            return line.split()
+
+    MAX_MACRO_DEPTH = 5
+
+    def _cmd_macro(self, args):
+        """
+        Run the commands written in a text file, one per line, one after another,
+        as if they were typed at the prompt.
+
+        Usage:
+            macro <file> [--keep-going]
+            batch <file> [--keep-going]
+
+        File:
+            # comments start with '#', empty lines are ignored
+            rmean
+            taper --max_percentage 0.05
+            filter bandpass 1 10 --corners 4
+            cut --start "2021-01-26 21:43:30" --end "2021-01-26 21:44:30"
+
+        After a command that changes the traces (filter, cut, rotate, n/b...) the
+        plot is redrawn before the next command, so every command sees the
+        current traces. 'p' (picking mode) or 'exit' in the file stop the macro.
+        An unknown or failing command stops the macro, unless --keep-going.
+        A macro can call another macro (up to 5 levels, never itself).
+        """
+        usage = "Usage: macro <file> [--keep-going]"
+        rest = [a for a in args[1:] if a != "--keep-going"]
+        keep_going = len(rest) != len(args) - 1
+        if len(rest) != 1:
+            print(f"[ERROR] {usage}")
+            return
+
+        path = os.path.abspath(os.path.expanduser(rest[0]))
+        if not os.path.isfile(path):
+            print(f"[ERROR] Macro file not found: {path}")
+            return
+
+        stack = getattr(self, "_macro_stack", [])
+        if path in stack:
+            print(f"[ERROR] Macro {os.path.basename(path)} calls itself — not run.")
+            return
+        if len(stack) >= self.MAX_MACRO_DEPTH:
+            print(f"[ERROR] Too many nested macros (max {self.MAX_MACRO_DEPTH}) — not run.")
+            return
+
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                raw_lines = f.read().splitlines()
+        except OSError as e:
+            print(f"[ERROR] Could not read macro file: {e}")
+            return
+
+        steps = []  # (line number, text, parts)
+        for n, line in enumerate(raw_lines, start=1):
+            parts = self._parse_line(line, comments=True)
+            if parts:
+                steps.append((n, line.strip(), parts))
+        if not steps:
+            print(f"[WARN] Macro {os.path.basename(path)} has no commands.")
+            return
+
+        name = os.path.basename(path)
+        total = len(steps)
+        print(f"[INFO] Macro {name}: {total} command(s)" + (" (keep going on errors)" if keep_going else ""))
+
+        stack.append(path)
+        self._macro_stack = stack
+        done = 0
+        try:
+            for i, (n, text, parts) in enumerate(steps, start=1):
+                print(f">> [{name} {i}/{total}] {text}")
+                cmd = parts[0].lower()
+                handler = self.commands.get(cmd)
+                if handler is None:
+                    print(f"[ERROR] {name} line {n}: unknown command '{cmd}'.")
+                    if keep_going:
+                        continue
+                    print(f"[INFO] Macro stopped ({done}/{total} commands run).")
+                    return
+                try:
+                    handler(parts)
+                except Exception as e:
+                    print(f"[ERROR] {name} line {n}: '{text}' failed: {e}")
+                    if not keep_going:
+                        print(f"[INFO] Macro stopped ({done}/{total} commands run).")
+                        return
+                    continue
+                done += 1
+
+                if self.prompt_active:
+                    continue
+                if self._exit_code == "replot":
+                    if i < total:
+                        # traces changed: redraw now, so the next command works on them
+                        refresh = getattr(self.plot_proj, "_refresh_from_prompt", None)
+                        if refresh is not None:
+                            refresh()
+                        self.prompt_active = True
+                        self._exit_code = "next"
+                    # last command: the prompt redraws as usual
+                    continue
+                # 'p', 'exit'...: the prompt ends here
+                if i < total:
+                    print(f"[INFO] Macro stopped by '{cmd}': {total - i} command(s) not run.")
+                return
+            print(f"[INFO] Macro {name} finished: {done}/{total} commands run.")
+        finally:
+            stack.pop()
 
     def _cmd_pick(self, args):
         print("[INFO] Returning to picking mode...")
@@ -2884,6 +3003,7 @@ class PlotCommandPrompt:
 
             "Run python script": [
                 ("runpy", "Run your own script"),
+                ("macro / batch", "Run the commands of a text file, one per line"),
             ],
         }
 
@@ -2924,6 +3044,35 @@ class PlotCommandPrompt:
 
         # Detailed help content per command
         detailed_help = {
+            "macro": """
+        macro <file> [--keep-going]
+        batch <file> [--keep-going]
+            Run the commands written in a text file, one per line, one after
+            another, exactly as if you typed them at the prompt.
+
+            File example (my_processing.txt):
+                # comments start with '#', empty lines are ignored
+                rmean
+                taper --max_percentage 0.05
+                filter bandpass 1 10 --corners 4
+                cut --start "2021-01-26 21:43:30" --end "2021-01-26 21:44:30"
+                spectrum all
+
+            Notes:
+                - After a command that changes the traces (filter, cut, rotate,
+                  n/b...) the plot is redrawn before the next command.
+                - 'p' or 'exit' in the file end the macro (and the prompt).
+                - An unknown or failing command stops the macro;
+                  --keep-going runs the rest anyway.
+                - A macro can call another macro (max 5 levels, never itself).
+                - Relative paths in the file are relative to the folder where
+                  you started surfquake, not to the macro file.
+
+            Examples:
+                >> macro my_processing.txt
+                >> batch ~/macros/prefilter.txt --keep-going
+        """,
+
             "history": """
         history [N]
             Show the last N commands entered at the prompt (default 10).
@@ -3477,7 +3626,8 @@ class PlotCommandPrompt:
                 "spec": "spectrogram",
                 "tf": "coh",
                 "b2f": "back2future",
-                "norm": "normalize"
+                "norm": "normalize",
+                "batch": "macro"
             }
             cmd = aliases.get(cmd, cmd)
 
