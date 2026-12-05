@@ -47,6 +47,7 @@ where = ["."]
 "surfquakecore.first_polarity.PolarCap" = ["*.h5"]
 
 "surfquakecore.ant" = ["disp_curv_ref/*"]
+"surfquakecore.receiver_functions" = ["earth_models/*"]
 "surfquakecore.magnitudes.config" = ["*.conf", "*.csv", "*.txt"]
 "surfquakecore.config_templates" = ["*.yaml", "*.csv", "*.ini", "*.conf", "*.txt"]
 

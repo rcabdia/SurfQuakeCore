@@ -182,6 +182,26 @@ def _create_actions():
             name="ant_cross_stack", run=_ant_cross_stack,
             description="Cross Correlate and Stack Noise matrix"),
 
+        "rf_cut": _CliActions(
+            name="rf_cut", run=_rf_cut,
+            description="Cut teleseismic event windows for receiver functions"),
+
+        "rf_compute": _CliActions(
+            name="rf_compute", run=_rf_compute,
+            description="Compute receiver functions (deconvolution + QC)"),
+
+        "rf_plot": _CliActions(
+            name="rf_plot", run=_rf_plot,
+            description="Receiver-function record sections and stacks"),
+
+        "rf_hk": _CliActions(
+            name="rf_hk", run=_rf_hk,
+            description="H-k stacking (crustal thickness and Vp/Vs)"),
+
+        "rf_ccp": _CliActions(
+            name="rf_ccp", run=_rf_ccp,
+            description="Common conversion point stacking and cross-sections"),
+
         "cwt_aftan": _CliActions(
             name="cwt_aftan", run=_cwt_aftan,
             description="Automatic Frequency-Time Analysis of group and "
@@ -262,6 +282,9 @@ def _command_groups():
         "Section 6: PPSD / Ambient Noise": [
             "ppsdDB", "ppsdPlot", "ant_create_dict",
             "ant_process_matrix", "ant_cross_stack", "cwt_aftan", "ellipticity", "ellipplot",
+        ],
+        "Section 7: Receiver Functions": [
+            "rf_cut", "rf_compute", "rf_plot", "rf_hk", "rf_ccp",
         ],
     }
 
@@ -4544,6 +4567,357 @@ Documentation:
 
     print(f"\n[CWT-AFTAN] Done.  Processed: {n_ok}  Skipped/failed: {n_skip}")
     print(f"[CWT-AFTAN] Output in: {output_path}")
+
+
+
+# ====================================================================== #
+# Receiver functions (ported from ISP / Rfun)                             #
+# ====================================================================== #
+
+def _rf_json_command(prog, description, epilog, default_config, required_keys, extra_args=None):
+    """
+    Shared -c/--config and --generate handling of the receiver-function commands (as in ANT).
+
+    Returns (cfg, parsed_args) or (None, parsed_args) when a template was written.
+    """
+    import json
+
+    arg_parse = ArgumentParser(prog=prog, description=description,
+                               formatter_class=RawDescriptionHelpFormatter, epilog=epilog)
+    arg_parse.add_argument("-c", "--config", help="Path to the JSON configuration file",
+                           type=str, required=False, default=None)
+    arg_parse.add_argument("--generate", help="Write a template JSON config to the given path and exit",
+                           type=str, required=False, default=None, metavar="OUTPUT_JSON")
+    for args, kwargs in (extra_args or []):
+        arg_parse.add_argument(*args, **kwargs)
+    parsed_args = arg_parse.parse_args()
+
+    if parsed_args.generate:
+        out = os.path.abspath(os.path.expanduser(parsed_args.generate))
+        os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+        with open(out, "w") as fh:
+            json.dump(default_config, fh, indent=4)
+        print(f"Template config written to {out}")
+        return None, parsed_args
+
+    if not parsed_args.config:
+        arg_parse.error("argument -c/--config is required (or use --generate to create a template)")
+
+    config_path = os.path.abspath(os.path.expanduser(parsed_args.config))
+    with open(config_path) as fh:
+        cfg = json.load(fh)
+    for key in required_keys:
+        if key not in cfg:
+            raise KeyError(f"Required key '{key}' missing from config {config_path}")
+    print("Input Configuration")
+    print(json.dumps(cfg, indent=4))
+    return cfg, parsed_args
+
+
+def _rf_cut():
+    """
+    Command-line interface for cutting teleseismic event windows for receiver functions.
+    """
+    from surfquakecore.receiver_functions.cut import DEFAULT_CUT_CONFIG, RFCutter
+
+    cfg, _ = _rf_json_command(
+        prog="rf_cut",
+        description="Cut 3-component teleseismic event windows for receiver-function analysis",
+        default_config=DEFAULT_CUT_CONFIG,
+        required_keys=("data", "inventory_file", "output_file"),
+        epilog="""
+        Overview:
+
+            Stage 1 of the receiver-function workflow (rf_cut -> rf_compute -> rf_plot / rf_hk / rf_ccp).
+
+            For every event of the catalog and every inventory station inside the distance range:
+
+                1. The P (or S) arrival, incidence angle and ray parameter are computed with TauP
+                2. The data around the arrival are read from the SurfQuake project
+                   (windows crossing midnight are handled)
+                3. Gaps and incomplete windows are rejected
+                4. Instrument response is removed (optional)
+                5. Components 1/2, X/Y ... are rotated to Z/N/E with the inventory orientation
+                6. Optional resampling
+                7. SNR on Z (RMS after the arrival / RMS of a pre-arrival noise window)
+                8. The Z, N, E window is written to an HDF5 file, one group per NET.STA and one
+                   dataset per event (named by origin time, e.g. 20230115T103012)
+
+            Running again on the same output file replaces the records cut again and keeps the rest.
+
+        JSON config keys:
+            data                   [REQUIRED] SurfQuake project file (.pkl) or folder of waveform files
+            inventory_file         [REQUIRED] StationXML (stations, response, orientation)
+            output_file            [REQUIRED] Output HDF5 file (e.g. rf_events.h5)
+            catalog_file           [OPTIONAL] QuakeML catalog (e.g. from buildcatalog)
+            fdsn                   [OPTIONAL] If no catalog_file: {"client": "IRIS", "starttime", "endtime",
+                                              "min_magnitude"}; the catalog downloaded is saved next to output_file
+            networks, stations     [OPTIONAL] Filters, comma-separated with wildcards (default: "*")
+            channel_priority       [OPTIONAL] Band codes tried in order (default: HH, BH, EH, SH, HN)
+            phase                  [OPTIONAL] P or S (default: P; S receiver functions are experimental)
+            earth_model            [OPTIONAL] TauP model name (iasp91, ak135, prem ...), a shipped model
+                                              (crust1_ak135) or a .tvel/.nd file (default: iasp91)
+            min/max_distance       [OPTIONAL] Epicentral distance range in degrees (default: 30-90)
+            min/max_magnitude      [OPTIONAL] Magnitude range (default: 5.5-10)
+            min/max_depth          [OPTIONAL] Event depth range in km (default: 0-800)
+            time_before/after      [OPTIONAL] Seconds before/after the arrival (default: 30 / 90)
+            noise_window           [OPTIONAL] Length of the noise window in s (default: 60)
+            noise_gap_before_phase [OPTIONAL] Seconds between the end of the noise window and the arrival (default: 10)
+            snr_signal_window      [OPTIONAL] Seconds after the arrival used for the signal RMS (default: 20)
+            snr_freqmin/freqmax    [OPTIONAL] Band-pass (Hz) applied to Z only for the SNR (default: 0.05-2)
+            min_snr                [OPTIONAL] Minimum SNR (default: 2)
+            remove_response        [OPTIONAL] true/false (default: true)
+            units                  [OPTIONAL] VEL, DISP or ACC (default: VEL)
+            pre_filt               [OPTIONAL] Response pre-filter [f1, f2, f3, f4] in Hz
+                                              (default null: [0.005, 0.01, 0.8*Nyquist, 0.9*Nyquist])
+            water_level            [OPTIONAL] Response water level in dB (default: 60)
+            sampling_rate          [OPTIONAL] Resample to this rate in Hz (default: null, keep)
+
+        Documentation:
+            https://projectisp.github.io/surfquaketutorial.github.io/
+
+        Usage Examples:
+
+            # Generate a template config file to fill in
+            surfquake rf_cut --generate config_rf_cut.json
+
+            # Run with a filled config
+            surfquake rf_cut -c config_rf_cut.json
+        """)
+    if cfg is None:
+        return
+    RFCutter(cfg).run()
+
+
+def _rf_compute():
+    """
+    Command-line interface for computing receiver functions from the rf_cut event file.
+    """
+    from surfquakecore.receiver_functions.rf_core import DEFAULT_COMPUTE_CONFIG, RFComputer
+
+    cfg, _ = _rf_json_command(
+        prog="rf_compute",
+        description="Compute receiver functions with automatic quality control",
+        default_config=DEFAULT_COMPUTE_CONFIG,
+        required_keys=("input_file", "output_file"),
+        epilog="""
+        Overview:
+
+            Stage 2 of the receiver-function workflow. For every record of the rf_cut file:
+
+                1. Rotation to ZRT or LQT (back-azimuth and TauP incidence angle)
+                2. Demean, Hann taper and optional band-pass of all components
+                3. Deconvolution of each requested component by the source component
+                   (Z or L for P receiver functions): iterative time domain (Ligorria & Ammon, 1999)
+                   or water level (Langston, 1979)
+                4. Automatic quality control of the main (R / Q) receiver function
+                5. Optional manual reject list
+                6. Output HDF5 with every receiver function, its metrics and an 'accepted' flag;
+                   rejected ones are kept (flag false) so they can be inspected
+
+            Record-section figures are written to <output folder>/rf_figures unless plot is false.
+            Signs: the direct P is positive on R and on Q.
+
+        Gaussian width:
+            gauss is the standard deviation, in Hz, of exp(-0.5 ((f - w0) / gauss)^2).
+            The classic "a" parameter (rad/s) is gauss = a / (sqrt(2) pi): a = 2.5 -> gauss = 0.56 Hz.
+
+        JSON config keys:
+            input_file       [REQUIRED] HDF5 written by rf_cut
+            output_file      [REQUIRED] Output HDF5 (e.g. rfs.h5)
+            stations         [OPTIONAL] List of NET.STA (wildcards allowed); [] = all
+            rotation         [OPTIONAL] ZRT or LQT (default: ZRT)
+            components       [OPTIONAL] Components to deconvolve, the first is the main one
+                                        (default null: ["R","T"] for ZRT, ["Q","T"] for LQT)
+            method           [OPTIONAL] iterative or waterlevel (default: iterative)
+            gauss            [OPTIONAL] Gaussian width in Hz (default: 1.0)
+            w0               [OPTIONAL] Centre of the Gaussian in Hz (default: 0)
+            time_shift       [OPTIONAL] Seconds of receiver function before the direct P (default: 5)
+            water_level      [OPTIONAL] Water level, fraction of max source power (default: 0.01)
+            max_iterations   [OPTIONAL] Iterative method: maximum spikes (default: 400)
+            min_error_change [OPTIONAL] Iterative method: stop when the misfit improves less than this % (default: 0.001)
+            normalize        [OPTIONAL] max (each RF to 1, as ISP), source (relative to the direct wave on Z/L,
+                                        keeps the R/T amplitudes) or none (default: max)
+            taper            [OPTIONAL] Hann taper fraction (default: 0.05)
+            prefilter        [OPTIONAL] {"freqmin", "freqmax", "corners"} band-pass before deconvolution
+                                        (default: off)
+            qc               [OPTIONAL] Automatic quality control:
+                               min_snr        minimum SNR of rf_cut (default: 2)
+                               check_p_peak   direct P must be positive (ZRT only, default: true)
+                               p_peak_window  |t| (s) where the direct P is searched (default: 2)
+                               max_later_amp  max |RF| after p_peak_window / direct P (ZRT only, default: 1.0,
+                                              null disables it)
+                               min_fit        iterative method: minimum fit in % (default: 50, null disables it)
+            reject_file      [OPTIONAL] Text file of manual rejections, one per line ('#' comments):
+                                 NET.STA EVENT_ID   one receiver function
+                                 NET.STA            the whole station
+                                 EVENT_ID           that event at every station
+            plot             [OPTIONAL] Record-section figures (default: true)
+            plot_dir         [OPTIONAL] Folder of the figures (default: <output folder>/rf_figures)
+
+        Usage Examples:
+
+            surfquake rf_compute --generate config_rf_compute.json
+            surfquake rf_compute -c config_rf_compute.json
+        """)
+    if cfg is None:
+        return
+    RFComputer(cfg).run()
+
+
+def _rf_plot():
+    """
+    Command-line interface for receiver-function record sections and stacks.
+    """
+    from surfquakecore.receiver_functions.rf_plot import DEFAULT_PLOT_CONFIG, plot_from_config
+
+    cfg, _ = _rf_json_command(
+        prog="rf_plot",
+        description="Record sections and back-azimuth / distance stacks of receiver functions",
+        default_config=DEFAULT_PLOT_CONFIG,
+        required_keys=("input_file", "output_dir"),
+        epilog="""
+        Overview:
+
+            One figure per station from the rf_compute file:
+                - every receiver function (main component and transverse), sorted by back-azimuth or
+                  distance; rejected ones are drawn in grey
+                - stacks of the accepted ones in back-azimuth or distance bins, plus the full stack,
+                  optionally Ps-moveout corrected to a reference slowness
+
+            Use it to review the automatic QC and to fill the reject_file of rf_compute.
+
+        JSON config keys:
+            input_file     [REQUIRED] HDF5 written by rf_compute
+            output_dir     [REQUIRED] Folder of the figures
+            stations       [OPTIONAL] List of NET.STA (wildcards allowed); [] = all
+            sort_by        [OPTIONAL] baz or distance (default: baz)
+            bin_size       [OPTIONAL] Bin width in deg; 0 = no binning (default: 10)
+            overlap        [OPTIONAL] Each bin is widened by this many degrees at both sides (default: 0)
+            moveout        [OPTIONAL] Ps moveout correction before stacking (default: true)
+            ref_slowness   [OPTIONAL] Reference slowness in s/deg (default: 6.4)
+            vp, vpvs       [OPTIONAL] Velocity model of the moveout correction (default: 6.3, 1.73)
+            tmin, tmax     [OPTIONAL] Time limits in s (default: -5, 30)
+            show_rejected  [OPTIONAL] Draw rejected receiver functions in grey (default: true)
+            scale          [OPTIONAL] Amplitude scale of the wiggles (default: 1)
+            format         [OPTIONAL] png, pdf, svg ... (default: png)
+            show           [OPTIONAL] Open the figures interactively (default: false)
+
+        Usage Examples:
+
+            surfquake rf_plot --generate config_rf_plot.json
+            surfquake rf_plot -c config_rf_plot.json
+        """)
+    if cfg is None:
+        return
+    plot_from_config(cfg)
+
+
+def _rf_hk():
+    """
+    Command-line interface for H-k stacking of receiver functions.
+    """
+    from surfquakecore.receiver_functions.hk import DEFAULT_HK_CONFIG, HKRunner
+
+    cfg, _ = _rf_json_command(
+        prog="rf_hk",
+        description="H-k stacking: crustal thickness and Vp/Vs per station",
+        default_config=DEFAULT_HK_CONFIG,
+        required_keys=("input_file", "output_dir"),
+        epilog="""
+        Overview:
+
+            Grid search of crustal thickness H and Vp/Vs (k) per station (Zhu & Kanamori, 2000), with
+            optional semblance weighting (Eaton et al., 2006), on the accepted P receiver functions:
+
+                s(H, k) = w1 S1 r(t_Ps) + w2 S2 r(t_PpPs) - w3 S3 r(t_PpSs+PsPs)
+
+            Uncertainty: the ISP error region (max - std/sqrt(N) contour) and a bootstrap over the
+            receiver functions (standard deviation of H and k).
+
+            Output in output_dir:
+                hk_results.csv     station, lon, lat, n_rfs, H, H_min, H_max, k, k_min, k_max, H_std, k_std, vp
+                hk_<NET.STA>.npz   H-k surface and bootstrap values
+                hk_<NET.STA>.png   receiver functions with predicted phases + H-k surface
+                hk_map.png         map of H at the stations
+
+        JSON config keys:
+            input_file           [REQUIRED] HDF5 written by rf_compute (P receiver functions)
+            output_dir           [REQUIRED] Output folder
+            stations             [OPTIONAL] List of NET.STA (wildcards allowed); [] = all
+            vp                   [OPTIONAL] Average crustal Vp in km/s (default: 6.3)
+            H_range, k_range     [OPTIONAL] Search ranges (default: [20, 60] km, [1.6, 1.9])
+            H_points, k_points   [OPTIONAL] Grid points (default: 200, 200)
+            weights              [OPTIONAL] w1, w2, w3 (default: [0.5, 0.25, 0.25])
+            semblance_weighting  [OPTIONAL] true/false (default: true)
+            n_bootstrap          [OPTIONAL] Bootstrap resamples, 0 = none (default: 200)
+            min_rfs              [OPTIONAL] Minimum accepted receiver functions per station (default: 3)
+            plot, map            [OPTIONAL] Station figures and map (default: true)
+
+        Usage Examples:
+
+            surfquake rf_hk --generate config_rf_hk.json
+            surfquake rf_hk -c config_rf_hk.json
+        """)
+    if cfg is None:
+        return
+    HKRunner(cfg).run()
+
+
+def _rf_ccp():
+    """
+    Command-line interface for common conversion point stacking of receiver functions.
+    """
+    from surfquakecore.receiver_functions.ccp import DEFAULT_CCP_CONFIG, CCPRunner
+
+    cfg, parsed_args = _rf_json_command(
+        prog="rf_ccp",
+        description="Common conversion point (CCP) stacking and cross-sections",
+        default_config=DEFAULT_CCP_CONFIG,
+        required_keys=("input_file", "output_file"),
+        extra_args=[(("--plot_only",), {"action": "store_true",
+                                         "help": "Do not recompute: plot the profiles and slices of an "
+                                                 "existing output_file"})],
+        epilog="""
+        Overview:
+
+            Each accepted P receiver function is mapped to depth along its Ps ray in a 1D earth model
+            (Ps-P delay and horizontal offset of the converted S leg). The amplitude at each depth is
+            spread over the grid nodes inside the Fresnel zone of radius sqrt(z * Vs * T) around the
+            conversion point, and averaged ('mean') or Gaussian-weighted ('weighted mean').
+
+            Output: an HDF5 volume (stack, hits, lon, lat, depth; depth in km below sea level) and,
+            in <output folder>/ccp_figures, the vertical profiles and depth slices requested
+            (profiles are also saved as .npz).
+
+            With --plot_only the volume is not recomputed (change profiles / slices and re-plot).
+
+        JSON config keys:
+            input_file      [REQUIRED] HDF5 written by rf_compute (P receiver functions)
+            output_file     [REQUIRED] Output HDF5 volume (e.g. ccp_stack.h5)
+            stations        [OPTIONAL] List of NET.STA (wildcards allowed); [] = all
+            earth_model     [OPTIONAL] TauP model name, shipped model (crust1_ak135) or .tvel/.nd file (default: iasp91)
+            region          [OPTIONAL] [lon_min, lon_max, lat_min, lat_max]; null = stations + margin_deg
+            margin_deg      [OPTIONAL] Margin around the stations when region is null (default: 0.5)
+            dlon, dlat      [OPTIONAL] Grid spacing in degrees (default: 0.05)
+            dz              [OPTIONAL] Depth step in km (default: 1)
+            max_depth       [OPTIONAL] Maximum depth in km (default: 100)
+            stacking        [OPTIONAL] mean or weighted mean (default: weighted mean)
+            fresnel_period  [OPTIONAL] Period T (s) of the Fresnel radius (default: 1)
+            min_hits        [OPTIONAL] Blank nodes with fewer contributing rays (default: 1)
+            profiles        [OPTIONAL] List of {"name", "start": [lon, lat], "end": [lon, lat], "npts"}
+            depth_slices    [OPTIONAL] Depths (km) of map slices
+            plot            [OPTIONAL] true/false (default: true)
+
+        Usage Examples:
+
+            surfquake rf_ccp --generate config_rf_ccp.json
+            surfquake rf_ccp -c config_rf_ccp.json
+            surfquake rf_ccp -c config_rf_ccp.json --plot_only
+        """)
+    if cfg is None:
+        return
+    CCPRunner(cfg).run(plot_only=parsed_args.plot_only)
 
 
 if __name__ == "__main__":
