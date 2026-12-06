@@ -265,6 +265,10 @@ class CCPRunner:
                 name = prof.get("name", f"P{i + 1}")
                 dist, section, plons, plats = sample_profile(vol["stack"], vol["lon"], vol["lat"], vol["depth"],
                                                              prof["start"], prof["end"], prof.get("npts", 200))
+                if not np.any(np.isfinite(section)):
+                    print(f"[WARN] Profile {name} {prof['start']} -> {prof['end']} does not cross the CCP volume "
+                          f"(lon {vol['lon'].min():.2f}..{vol['lon'].max():.2f}, "
+                          f"lat {vol['lat'].min():.2f}..{vol['lat'].max():.2f}): check start/end ([lon, lat])")
                 np.savez(os.path.join(fig_dir, f"ccp_profile_{name}.npz"), distance=dist, depth=vol["depth"],
                          section=section, lon=plons, lat=plats, start=prof["start"], end=prof["end"])
                 plot_ccp_profile(dist, vol["depth"], section, name, prof["start"], prof["end"],

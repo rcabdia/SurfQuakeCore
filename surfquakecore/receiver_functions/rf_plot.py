@@ -270,6 +270,8 @@ def _sym_norm(data):
     finite = data[np.isfinite(data)]
     if finite.size == 0:
         return None
+    if finite.size == 0:
+        return None
     vmax = np.percentile(np.abs(finite), 98) or 1.0
     return mcolors.TwoSlopeNorm(vmin=-vmax, vcenter=0.0, vmax=vmax)
 
@@ -277,7 +279,10 @@ def _sym_norm(data):
 def plot_ccp_profile(dist, depth, section, name, start, end, path, stations=None, plons=None, plats=None,
                      show=False):
     fig, ax = plt.subplots(figsize=(10, 5))
-    im = ax.pcolormesh(dist, depth, section, cmap="seismic_r", norm=_sym_norm(section), shading="auto")
+    # colour scale from depths below 5 km, so the direct P near the surface does not saturate it
+    deep = np.asarray(depth) >= 5.0
+    norm = _sym_norm(section[deep] if np.any(deep) else section)
+    im = ax.pcolormesh(dist, depth, section, cmap="seismic_r", norm=norm, shading="auto")
     fig.colorbar(im, ax=ax, label="Amplitude", shrink=0.8)
     if stations and plons is not None:
         # stations within 0.1 deg of the profile, projected on it
