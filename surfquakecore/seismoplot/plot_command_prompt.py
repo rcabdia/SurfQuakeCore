@@ -82,6 +82,7 @@ class PlotCommandPrompt:
             "info": self.plot_command_prompt,
             "runpy": self._cmd_post_script,
             "macro": self._cmd_macro,
+            "show_mode": self._cmd_show_mode,
             "batch": self._cmd_macro,
             "help": self._cmd_help,
             "exit": self._cmd_exit,
@@ -226,6 +227,37 @@ class PlotCommandPrompt:
                 line = line.split("#", 1)[0]
             return line.split()
 
+    def _cmd_show_mode(self, args):
+        """
+        Redraw the plot after every command that changes the traces (on, default),
+        or not (off): useful to run many commands quickly and look at the result
+        once. Macros switch it off while they run.
+
+        Usage:
+            show_mode            # show the current value
+            show_mode on|off     # also true/false, 1/0, yes/no
+        """
+        proj = self.plot_proj
+        if len(args) == 1:
+            state = "on" if getattr(proj, "show_mode", True) else "off"
+            pending = " (redraw pending)" if getattr(proj, "_redraw_pending", False) else ""
+            print(f"[INFO] show_mode is {state}{pending}.")
+            return
+        value = args[1].lower()
+        if value in ("on", "true", "1", "yes"):
+            on = True
+        elif value in ("off", "false", "0", "no"):
+            on = False
+        else:
+            print("[ERROR] Usage: show_mode [on|off]")
+            return
+        redraw = proj.set_show_mode(on)
+        print(f"[INFO] show_mode {'on' if on else 'off'}"
+              + ("." if on else ": the plot is not redrawn until 'show_mode on' or 'p'."))
+        if redraw:  # traces changed while it was off: show them now
+            self.prompt_active = False
+            self._exit_code = "replot"
+
     MAX_MACRO_DEPTH = 5
 
     def _cmd_macro(self, args):
@@ -292,6 +324,10 @@ class PlotCommandPrompt:
 
         stack.append(path)
         self._macro_stack = stack
+        previous_show = getattr(self.plot_proj, "show_mode", True)
+        if previous_show:
+            print("[INFO] show_mode off while the macro runs (the plot is redrawn at the end).")
+        self.plot_proj.show_mode = False
         done = 0
         try:
             for i, (n, text, parts) in enumerate(steps, start=1):
@@ -333,6 +369,13 @@ class PlotCommandPrompt:
             print(f"[INFO] Macro {name} finished: {done}/{total} commands run.")
         finally:
             stack.pop()
+            redraw = self.plot_proj.set_show_mode(previous_show)
+            # prompt goes on: redraw now. (If the macro ended with a processing
+            # command or 'p', the prompt redraws when it returns.)
+            if redraw and self.prompt_active:
+                refresh = getattr(self.plot_proj, "_refresh_from_prompt", None)
+                if refresh is not None and refresh():
+                    print("[INFO] Plot updated.")
 
     def _cmd_pick(self, args):
         print("[INFO] Returning to picking mode...")
@@ -3004,6 +3047,7 @@ class PlotCommandPrompt:
             "Run python script": [
                 ("runpy", "Run your own script"),
                 ("macro / batch", "Run the commands of a text file, one per line"),
+                ("show_mode on|off", "Redraw the plot after each command (on, default) or not"),
             ],
         }
 
@@ -3044,6 +3088,26 @@ class PlotCommandPrompt:
 
         # Detailed help content per command
         detailed_help = {
+            "show_mode": """
+        show_mode [on|off]
+            Redraw the seismograms after every command that changes the traces
+            (on, default), or not (off). With 'off' you can run many commands
+            quickly and look at the result once; the commands still work on
+            the processed traces of the current page.
+
+            Without argument it shows the current value.
+            Switching it 'on' (or 'p', back to picking mode) redraws the plot
+            if the traces changed meanwhile.
+            A macro switches it off while it runs and puts the previous value
+            back at the end.
+
+            Examples:
+                >> show_mode off
+                >> filter bandpass 1 10
+                >> cut --start "2021-01-26 21:43:30" --end "2021-01-26 21:44:30"
+                >> show_mode on
+        """,
+
             "macro": """
         macro <file> [--keep-going]
         batch <file> [--keep-going]
@@ -3059,8 +3123,9 @@ class PlotCommandPrompt:
                 spectrum all
 
             Notes:
-                - After a command that changes the traces (filter, cut, rotate,
-                  n/b...) the plot is redrawn before the next command.
+                - show_mode is off while the macro runs: the plot is redrawn
+                  once at the end (put 'show_mode on' in the file to see
+                  every step).
                 - 'p' or 'exit' in the file end the macro (and the prompt).
                 - An unknown or failing command stops the macro;
                   --keep-going runs the rest anyway.

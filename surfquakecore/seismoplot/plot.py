@@ -150,6 +150,8 @@ class PlotProj:
         self.prompt_active = False
         self._prompt_open = False  # True while the command prompt runs: seismogram window locked
         self._frozen_redraw = False  # True while the prompt redraws the plot (no picking, no blocking)
+        self.show_mode = True  # prompt commands redraw the plot (False: e.g. while a macro runs)
+        self._redraw_pending = False  # traces changed while show_mode was off
         self._lock_state = None  # what _lock_window changed, restored by _unlock_window
         self.utc_start = None
         self.utc_end = None
@@ -500,22 +502,11 @@ class PlotProj:
             print("No traces to plot.")
             return
 
-        traces = self.trace_list.copy()
-        sort_mode = self.plot_config.get("sort_by")
-        if sort_mode == 'distance':
-            traces.sort(key=lambda tr: self._get_geodetic_info(tr)[0])
-        elif sort_mode == 'backazimuth':
-            traces.sort(key=lambda tr: self._get_geodetic_info(tr)[1])
-
-        traces_per_fig = self.plot_config["traces_per_fig"]
-        n_traces = len(traces)
-        i = page * traces_per_fig
-
-        if i >= n_traces:
+        sort_mode = self.plot_config.get("sort_by")  # also used for the trace labels
+        sub_traces = self._page_traces(page)
+        if sub_traces is None:
             print("[INFO] No more traces to display.")
             return
-
-        sub_traces = traces[i:i + traces_per_fig]
         self.displayed_traces = sub_traces
 
         max_traces = max(3, min(8, 2 * len(sub_traces)))
@@ -913,21 +904,65 @@ class PlotProj:
             while True:
                 result = PlotCommandPrompt(self).run()
                 if result != "replot":
+                    if self._redraw_pending and result != "exit":
+                        # leaving the prompt (e.g. picking mode): show the current traces
+                        self._redraw_pending = False
+                        self._unlock_window(keep_prompt_open=True)
+                        self._redraw_frozen()
                     return result  # 'p' (picking mode), 'exit', ...
                 # A processing command (filter, cut, rotate, n/b pages...) changed the
                 # traces: redraw them and stay in the prompt, with the new plot locked.
-                self._refresh_from_prompt()
-                print("[INFO] Plot updated. The command prompt is still active "
-                      "('p' to return to picking mode).")
+                if self._refresh_from_prompt():
+                    print("[INFO] Plot updated. The command prompt is still active "
+                          "('p' to return to picking mode).")
+                else:
+                    print("[INFO] Traces updated, plot not redrawn (show_mode off; "
+                          "'show_mode on' to see them).")
         finally:
             self._unlock_window()
 
+    def _page_traces(self, page):
+        """Traces of a page of the standard plot (sorted as configured), None if the page is empty."""
+        traces = self.trace_list.copy()
+        sort_mode = self.plot_config.get("sort_by")
+        if sort_mode == 'distance':
+            traces.sort(key=lambda tr: self._get_geodetic_info(tr)[0])
+        elif sort_mode == 'backazimuth':
+            traces.sort(key=lambda tr: self._get_geodetic_info(tr)[1])
+
+        traces_per_fig = self.plot_config["traces_per_fig"]
+        i = page * traces_per_fig
+        if i >= len(traces):
+            return None
+        return traces[i:i + traces_per_fig]
+
     def _refresh_from_prompt(self):
-        """Redraw the plot while the command prompt goes on (window stays locked).
-        Used between prompt commands and between the commands of a macro."""
+        """
+        Redraw the plot while the command prompt goes on (window stays locked).
+        Used between prompt commands and between the commands of a macro.
+
+        With show_mode off the plot is not redrawn: the redraw is kept pending
+        and only the traces of the current page (displayed_traces) are updated,
+        so commands that use them work on the processed traces.
+        Returns True if the plot was redrawn.
+        """
         self._unlock_window(keep_prompt_open=True)
+        if not self.show_mode:
+            self._redraw_pending = True
+            if self.plot_config.get("plot_type", "standard") == "standard" and self.trace_list:
+                page = self._page_traces(self.current_page)
+                if page is not None:
+                    self.displayed_traces = page
+            return False
+        self._redraw_pending = False
         self._redraw_frozen()
         self._lock_window()
+        return True
+
+    def set_show_mode(self, on):
+        """Switch show_mode; True if a redraw is pending and should be done now."""
+        self.show_mode = bool(on)
+        return self.show_mode and self._redraw_pending
 
     def _redraw_frozen(self):
         """Redraw the current plot type and page without entering picking mode
