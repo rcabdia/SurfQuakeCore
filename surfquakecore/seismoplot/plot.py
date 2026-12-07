@@ -111,7 +111,7 @@ class PlotProj:
             "show_info_picks": False,
             "pick_output_file": "./picks.csv",
             "auto_load_pick_file": False,
-            "show_crosshair": False,
+            "show_crosshair": "single",
             "show_help": True,
             "plot_output_path": None,  # <-- NEW: folder to auto-save figures; None = disabled
             "show_plot": True,  # <-- NEW: set False for headless/batch saving
@@ -158,6 +158,7 @@ class PlotProj:
         self._last_click_info = None  # stores (ax, xdata) after 'e' press
         self._hover = None  # (trace_id, line, label, pick_time) when hovering a pick
         self._hover_tol_px = 8  # pixel tolerance for hover hit testing
+        self._tf_views = []  # spectrogram / CWT windows that show and edit picks
 
         self.trace_list = list(stream)
 
@@ -165,12 +166,25 @@ class PlotProj:
         self._RC_BLACKLIST = {"backend", "interactive"}
         self._rc = {}
 
+        # SurfQuakeCore default style. Any key in plot_config['rcparams'] overrides these.
+        self.DEFAULT_RCPARAMS = {
+            "xtick.labelsize": 8,
+            "ytick.labelsize": 8,
+            "xtick.direction": "in",
+            "xtick.minor.visible": True,
+            "lines.linewidth": 0.5,
+            "legend.fontsize": 9,
+            "font.family": "serif",
+            "font.weight": "bold",
+        }
+
     def _get_rcparams(self) -> dict:
         """Validated Matplotlib rcParams taken from plot_config['rcparams']."""
-        raw = self.plot_config.get("rcparams") or {}
-        if not isinstance(raw, dict):
+        user = self.plot_config.get("rcparams") or {}
+        if not isinstance(user, dict):
             print("[WARNING] 'rcparams' must be a dictionary, ignored")
-            return {}
+            user = {}
+        raw = {**self.DEFAULT_RCPARAMS, **user}  # user values win over the defaults
 
         valid = {}
         for key, value in raw.items():
@@ -1222,6 +1236,7 @@ class PlotProj:
 
         # Draw pick line and update display
         self.current_pick = (trace.id, pick_time)
+        self._refresh_tf_views()
         self._draw_pick_lines(trace.id, ax, pick_time)
         if self.plot_config["show_info_picks"]:
             self._update_info_box()
@@ -1458,6 +1473,7 @@ class PlotProj:
 
             # Draw pick line + update side box
             self.current_pick = (trace.id, pick_time)
+            self._refresh_tf_views()
             self._draw_pick_lines(trace.id, ax, pick_time)
             if self.plot_config["show_info_picks"]:
                 self._update_info_box()
@@ -1533,6 +1549,7 @@ class PlotProj:
                 self.write_isp_table_manual(csv_path)
 
             self.current_pick = (trace.id, pick_time)
+            self._refresh_tf_views()
             self._draw_pick_lines(trace.id, ax, pick_time)
             if self.plot_config["show_info_picks"]:
                 self._update_info_box()
@@ -1814,6 +1831,221 @@ class PlotProj:
             return f"{mode}, order {order}"
         return mode
 
+    # ==================================================================
+    #  PICKS IN THE SPECTROGRAM / CWT WINDOWS (show, add, delete)
+    # ==================================================================
+    def _attach_tf_picks(self, fig, ax_wave, ax_tf, original, copy, dates):
+        """
+        Show the picks (and events) of 'original' on a spectrogram / CWT window
+        and let the user edit them there, as in the seismogram window:
+          keys 1-6     quick picks at the cursor (P?, PU, PD, S?, SU, SD)
+          e / dbl-click pick asking phase, polarity, event (after 'p', see below)
+          d            delete the pick under the cursor
+        The picks belong to the original trace: the pick file, the seismogram
+        window and every other spectrogram / CWT window are updated.
+        x axis: seconds from copy.stats.starttime, or matplotlib dates (dates=True).
+        """
+        view = {"fig": fig, "ax_wave": ax_wave, "ax_tf": ax_tf, "trace_id": original.id,
+                "original": original, "copy": copy, "dates": dates,
+                "t0": copy.stats.starttime, "artists": [], "lines": []}
+        self._tf_views.append(view)
+        canvas = fig.canvas
+        view["cids"] = [
+            canvas.mpl_connect("key_press_event", lambda e: self._tf_on_key(view, e)),
+            canvas.mpl_connect("button_press_event", lambda e: self._tf_on_click(view, e)),
+            canvas.mpl_connect("close_event", lambda e: self._tf_close(view)),
+        ]
+        self._tf_draw(view)
+
+    def _tf_close(self, view):
+        if view in self._tf_views:
+            self._tf_views.remove(view)
+
+    def _tf_x(self, view, t):
+        """x coordinate of a UTCDateTime in a TF window."""
+        return mdt.date2num(t.datetime) if view["dates"] else (t - view["t0"])
+
+    def _tf_time(self, view, x):
+        """UTCDateTime of an x coordinate in a TF window."""
+        if view["dates"]:
+            return UTCDateTime(mdt.num2date(x).replace(tzinfo=None))
+        return view["t0"] + float(x)
+
+    def _tf_trace(self, view):
+        """The trace that owns the picks now (the list may have been replaced: cut, b2f...)."""
+        tr = view["original"]
+        if any(t is tr for t in self.trace_list):
+            return tr
+        same = [t for t in self.trace_list if t.id == view["trace_id"]]
+        if same:
+            view["original"] = same[0]
+            return same[0]
+        return None
+
+    def _refresh_tf_views(self):
+        for view in list(self._tf_views):
+            try:
+                if not plt.fignum_exists(view["fig"].number):
+                    self._tf_views.remove(view)
+                    continue
+                self._tf_draw(view)
+            except Exception as e:
+                print(f"[WARN] Could not update the picks of a spectrogram/CWT window: {e}")
+
+    def _tf_draw(self, view):
+        """(Re)draw picks and events on both panels of a TF window."""
+        import matplotlib.patheffects as pe
+
+        for artist in view["artists"]:
+            try:
+                artist.remove()
+            except Exception:
+                pass
+        view["artists"], view["lines"] = [], []
+        tr = self._tf_trace(view)
+        ax_w, ax_tf = view["ax_wave"], view["ax_tf"]
+        t1, t2 = view["copy"].stats.starttime, view["copy"].stats.endtime
+        halo = [pe.withStroke(linewidth=2.6, foreground="black")]
+
+        for p in (getattr(tr.stats, "picks", []) or []) if tr is not None else []:
+            if p.get("time") is None:
+                continue
+            t = UTCDateTime(p["time"])
+            if not (t1 <= t <= t2):
+                continue
+            x = self._tf_x(view, t)
+            color = self._pick_color(tr.id, t.datetime)
+            line = ax_w.axvline(x, color=color, linestyle="--", alpha=0.8)
+            line._surfq_tf = t.datetime  # pick time, for delete
+            tf_line = ax_tf.axvline(x, color="white", linestyle="--", linewidth=1.0,
+                                    alpha=0.9, path_effects=halo)
+            tf_line._surfq_tf = t.datetime
+            label = ax_w.text(x, 0.97, f"{p.get('phase', '?')}, {p.get('polarity', '?')}",
+                              transform=ax_w.get_xaxis_transform(), fontsize=8, color="black",
+                              ha="left", va="top", clip_on=True,
+                              bbox=dict(boxstyle="round,pad=0.2", fc="white", ec=color, alpha=0.7))
+            view["artists"] += [line, tf_line, label]
+            view["lines"] += [line, tf_line]
+
+        if self.plot_config.get("show_events", True):
+            for ev in self.events:
+                t = ev.get("time")
+                if t is None or not (t1 <= t <= t2):
+                    continue
+                color = ev.get("color", "tab:purple")
+                x = self._tf_x(view, t)
+                view["artists"].append(ax_w.axvline(x, color=color, linestyle="-", linewidth=1.2, alpha=0.8))
+                view["artists"].append(ax_tf.axvline(x, color=color, linestyle="-", linewidth=1.2,
+                                                     alpha=0.9, path_effects=halo))
+                view["artists"].append(ax_w.text(x, 0.03, ev["label"], transform=ax_w.get_xaxis_transform(),
+                                                 fontsize=7, color="white", ha="center", va="bottom",
+                                                 clip_on=True,
+                                                 bbox=dict(boxstyle="round,pad=0.2", fc=color, ec=color,
+                                                           alpha=0.85)))
+        view["fig"].canvas.draw_idle()
+
+    def _tf_cursor(self, view, event, what):
+        """Trace and time under the cursor in a TF window, or (None, None) with a hint."""
+        if event.inaxes not in (view["ax_wave"], view["ax_tf"]) or event.xdata is None:
+            print(f"[WARNING] Move the mouse over the waveform or the {what} panel first.")
+            return None, None
+        tr = self._tf_trace(view)
+        if tr is None:
+            print(f"[WARNING] {view['trace_id']} is no longer loaded (cut / rotate?): picks cannot be edited here.")
+            return None, None
+        return tr, self._tf_time(view, event.xdata)
+
+    def _tf_add_pick(self, view, tr, t, phase, polarity, event_choice=None):
+        """Add a pick to the original trace (same as in the seismogram window)."""
+        pick_time = t.datetime
+        rel = t - tr.stats.starttime
+        amplitude = float(np.interp(rel, tr.times(), tr.data)) if tr.stats.npts else float("nan")
+        entry = {"time": t.timestamp, "phase": phase, "amplitude": amplitude, "polarity": polarity}
+        self._assign_event(tr, entry, event_choice)
+        if not hasattr(tr.stats, "picks"):
+            tr.stats.picks = []
+        tr.stats.picks.append(entry)
+        self.picks.setdefault(tr.id, []).append((pick_time, phase, amplitude, polarity))
+        csv_path = self.plot_config.get("pick_output_file")
+        if csv_path:
+            self.write_isp_table_manual(csv_path)
+        self.current_pick = (tr.id, pick_time)
+
+        # seismogram window (also when it is locked by the command prompt)
+        if self.fig is not None and plt.fignum_exists(self.fig.number) and self.axs is not None:
+            for ax, shown in zip(self.axs, getattr(self, "displayed_traces", []) or []):
+                if shown.id == tr.id:
+                    self._draw_pick_lines(tr.id, ax, pick_time)
+                    if self.plot_config["show_info_picks"]:
+                        self._update_info_box()
+                    self.fig.canvas.draw_idle()
+                    break
+        self._refresh_tf_views()
+        print(f"[INFO] Pick added: {tr.id} at {t.strftime('%H:%M:%S.%f')[:-3]}, phase ({phase},{polarity})")
+
+    def _tf_on_key(self, view, event):
+        key = event.key.lower() if event.key else ""
+        quick = {"1": ("P", "?"), "2": ("P", "U"), "3": ("P", "D"),
+                 "4": ("S", "?"), "5": ("S", "U"), "6": ("S", "D")}
+        if key in quick:
+            tr, t = self._tf_cursor(view, event, "time-frequency")
+            if tr is not None:
+                self._tf_add_pick(view, tr, t, *quick[key])
+            return
+        if key == "e":
+            self._tf_dialog_pick(view, event)
+            return
+        if key in ("d", "delete", "backspace"):
+            self._tf_delete_at(view, event)
+
+    def _tf_on_click(self, view, event):
+        if getattr(event, "dblclick", False) and event.button == MouseButton.LEFT:
+            self._tf_dialog_pick(view, event)
+
+    def _tf_dialog_pick(self, view, event):
+        """Pick asking phase / polarity / event in the terminal (like 'e' / double-click)."""
+        if self._prompt_open:
+            # the terminal is already waiting for a command ('>>'): a second input()
+            # inside it would mix both. Quick keys need no typing.
+            print("\n[INFO] While the command prompt is active, pick here with keys 1-6 "
+                  "(1 P?, 2 PU, 3 PD, 4 S?, 5 SU, 6 SD) and delete with d. "
+                  "'e' and double-click work after 'p'.\n>> ", end="", flush=True)
+            return
+        tr, t = self._tf_cursor(view, event, "time-frequency")
+        if tr is None:
+            return
+        phase, polarity, event_choice = self._ask_pick(tr, t.datetime)
+        self._tf_add_pick(view, tr, t, phase, polarity, event_choice)
+
+    def _tf_delete_at(self, view, event):
+        """Delete the pick nearest to the cursor (within the hover tolerance, in pixels)."""
+        ax = event.inaxes
+        if ax not in (view["ax_wave"], view["ax_tf"]) or event.x is None:
+            print("[INFO] Move the mouse onto a pick (dashed line) and press d to delete it.")
+            return
+        best, best_px = None, self._hover_tol_px + 1
+        for line in view["lines"]:
+            if line.axes is not ax:
+                continue
+            x_px = ax.transData.transform((line.get_xdata()[0], 0))[0]
+            if abs(x_px - event.x) < best_px:
+                best, best_px = line, abs(x_px - event.x)
+        if best is None:
+            print("[INFO] No pick under the cursor (move closer to the dashed line).")
+            return
+        tr = self._tf_trace(view)
+        if tr is None:
+            print(f"[WARNING] {view['trace_id']} is no longer loaded: the pick cannot be deleted here.")
+            return
+        pick_time = best._surfq_tf
+        # the time stored in self.picks for this pick (tolerant match)
+        for q in self.picks.get(tr.id, []):
+            if abs((q[0] - pick_time).total_seconds()) < 1e-3:
+                pick_time = q[0]
+                break
+        self._delete_pick(tr.id, pick_time)  # also redraws every TF window
+        print(f"[INFO] Deleted pick on {tr.id} at {pick_time.strftime('%H:%M:%S.%f')[:-3]}")
+
     def _plot_spectrogram(self, idx, win_sec=5.0, overlap_percent=50.0, clip=None,
                           method="multitaper", nw=None, dates=False):
 
@@ -1901,13 +2133,10 @@ class PlotProj:
         # --- Add colorbar without shifting axes ---
         cbar = self.fig_spec.colorbar(pcm, cax=ax_cbar, orientation="vertical")
         cbar.set_label("Power [dB]")
-        cid = self.fig_spec.canvas.mpl_connect("key_press_event", self._on_key_press)
 
-        def on_close(event):
-            pass
-
-        self.fig_spec.canvas.mpl_connect("close_event", on_close)
-        self.fig_spec.canvas.mpl_disconnect(cid)
+        # picks / events of the trace, editable here (keys 1-6, e, double-click, d)
+        self._attach_tf_picks(self.fig_spec, ax_waveform, ax_spec,
+                              self.displayed_traces[idx], trace, dates)
 
         plt.show(block=False)
 
@@ -2049,13 +2278,9 @@ class PlotProj:
 
         cbar.set_label("Power [dB]")
 
-        cid = self.fig_spec.canvas.mpl_connect("key_press_event", self._on_key_press)
-
-        def on_close(event):
-            pass  # nothing needed, just let it close
-
-        self.fig_spec.canvas.mpl_connect("close_event", on_close)
-        self.fig_spec.canvas.mpl_disconnect(cid)
+        # picks / events of the trace, editable here (keys 1-6, e, double-click, d)
+        self._attach_tf_picks(self.fig_spec, ax_waveform, ax_spec,
+                              self.displayed_traces[idx], tr, dates)
 
         plt.show(block=False)
 
@@ -2682,7 +2907,7 @@ class PlotProj:
         """Delete a pick (by trace_id and exact pick_time) from UI and state."""
         # 1) Remove from self.picks (in-memory)
         plist = self.picks.get(trace_id, [])
-        new_plist = [p for p in plist if p[0] != pick_time]
+        new_plist = [p for p in plist if abs((p[0] - pick_time).total_seconds()) >= 1e-3]
         if new_plist:
             self.picks[trace_id] = new_plist
         else:
@@ -2746,7 +2971,8 @@ class PlotProj:
         keep = []
         for line, label in items:
             meta = getattr(line, "_surfq_meta", {})
-            if meta.get("pick_time") == pick_time:
+            mt = meta.get("pick_time")
+            if mt is not None and abs((mt - pick_time).total_seconds()) < 1e-3:
                 try:
                     line.remove()
                 except Exception:
@@ -2774,9 +3000,11 @@ class PlotProj:
             self.write_isp_table_manual(csv_path)
 
         self._clear_hover_style()
-        if self.plot_config["show_info_picks"]:
-            self._update_info_box()
-        self.fig.canvas.draw_idle()
+        if self.fig is not None:
+            if self.plot_config["show_info_picks"]:
+                self._update_info_box()
+            self.fig.canvas.draw_idle()
+        self._refresh_tf_views()
 
     # ==================================================================
     #  PICK FILE IMPORT (single or multi-event) AND EVENT DISPLAY

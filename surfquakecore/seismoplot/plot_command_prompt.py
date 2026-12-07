@@ -3399,6 +3399,14 @@ class PlotCommandPrompt:
                     >> cwt 0 cm 6
                     >> cwt 2 mh 6 0.5 10
                     >> cwt 2 pa 6 0.5 10 -120 --dates
+
+            Picks: the picks and events of the trace are shown and can be edited
+            in this window, as in the seismogram window:
+                1-6        quick pick at the cursor (P?, PU, PD, S?, SU, SD)
+                d          delete the pick under the cursor
+                e / double-click   pick asking phase, polarity, event (after 'p';
+                           while the prompt is active use 1-6)
+            The pick file and the seismogram window are updated.
         """,
 
             "spectrogram": """
@@ -3425,6 +3433,14 @@ class PlotCommandPrompt:
                     >> spec 0 5.0 50 -120
                     >> spectrogram 0 5.0 50 --method fft
                     >> spectrogram 0 5.0 50 --method multitaper --nw 3.5 --dates
+
+            Picks: the picks and events of the trace are shown and can be edited
+            in this window, as in the seismogram window:
+                1-6        quick pick at the cursor (P?, PU, PD, S?, SU, SD)
+                d          delete the pick under the cursor
+                e / double-click   pick asking phase, polarity, event (after 'p';
+                           while the prompt is active use 1-6)
+            The pick file and the seismogram window are updated.
         """,
 
             "smap": """

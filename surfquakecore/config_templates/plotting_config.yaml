@@ -105,7 +105,7 @@ plotting:
   #   horizontal : horizontal line in all subplots, at the same amplitude
   #                (useful with sharey: true)
   #   all        : vertical and horizontal lines in all subplots
-  # default: false
+  # default: single
   show_crosshair: single
 
   # ---------------------------------------------------------------------------
@@ -192,12 +192,10 @@ plotting:
   # default: {} (Matplotlib defaults + SurfQuakeCore styling)
   # full information https://matplotlib.org/stable/users/explain/customizing.html#customizing-with-style-sheets
   rcparams:
-    xtick.labelsize: 7
-    ytick.labelsize: 7
+    xtick.labelsize: 8
+    ytick.labelsize: 8
     xtick.direction: in
     xtick.minor.visible: true
-    axes.grid: false
-    grid.alpha: 0.3
     lines.linewidth: 0.5
     legend.fontsize: 8
     font.family: serif
