@@ -495,9 +495,6 @@ class AnalysisEvents:
                             except Exception as e:
                                 print(f"[ERROR] Plotting failed: {e}")
 
-                            for tr in full_stream:
-                                if hasattr(tr.stats, "picks"):
-                                    print(f"Picks found for {tr.id}: {tr.stats.picks}")
 
                         # --- Post-script (optional) --- # Might be user has edited the header of full_stream traces
                         if self.post_script_func and self.post_script_stage == "after":
@@ -629,10 +626,6 @@ class AnalysisEvents:
                     plotter = PlotProj(full_stream, plot_config=self.plot_config, inventory=self.inventory,
                                        interactive=interactive, data_files=data_files)
                     full_stream = plotter.plot()
-
-                    for tr in full_stream:
-                        if hasattr(tr.stats, "picks"):
-                            print(f"Picks found for {tr.id}: {tr.stats.picks}")
 
                 # 6. Post-script AFTER plotting — user injection point (trace or stream level)
                 if self.post_script_func and self.post_script_stage == "after":

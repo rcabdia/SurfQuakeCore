@@ -198,6 +198,10 @@ def _create_actions():
             name="rf_hk", run=_rf_hk,
             description="H-k stacking (crustal thickness and Vp/Vs)"),
 
+        "rf_map": _CliActions(
+            name="rf_map", run=_rf_map,
+            description="Global map of events and stations (azimuthal equidistant)"),
+
         "rf_ccp": _CliActions(
             name="rf_ccp", run=_rf_ccp,
             description="Common conversion point stacking and cross-sections"),
@@ -284,7 +288,7 @@ def _command_groups():
             "ant_process_matrix", "ant_cross_stack", "cwt_aftan", "ellipticity", "ellipplot",
         ],
         "Section 7: Receiver Functions": [
-            "rf_cut", "rf_compute", "rf_plot", "rf_hk", "rf_ccp",
+            "rf_cut", "rf_compute", "rf_plot", "rf_hk", "rf_ccp", "rf_map",
         ],
     }
 
@@ -4919,6 +4923,65 @@ def _rf_ccp():
         return
     CCPRunner(cfg).run(plot_only=parsed_args.plot_only)
 
+
+
+def _rf_map():
+    """
+    Command-line interface for the global map of teleseismic events and stations.
+    """
+    from surfquakecore.receiver_functions.rf_map import DEFAULT_MAP_CONFIG, plot_event_map
+
+    cfg, _ = _rf_json_command(
+        prog="rf_map",
+        description="Global map (azimuthal equidistant) of teleseismic events and stations",
+        default_config=DEFAULT_MAP_CONFIG,
+        required_keys=("inventory_file", "catalog_file", "output_file"),
+        epilog="""
+        Overview:
+
+            Azimuthal equidistant map centred on the centroid of the stations: the distance from the
+            network is the radius and the back-azimuth the direction, so the coverage of the receiver
+            functions is read directly. It shows:
+                - the stations and the events of the catalog
+                - the distance range used (shaded) and distance circles
+                - continents and sea in different colours (Cartopy, Natural Earth)
+                - hypocentres sized by magnitude; events used coloured by depth or magnitude, the others in grey
+                - a rose diagram of the back-azimuth coverage of the events used
+
+            "Events used" are those inside min/max_distance and above min_magnitude or, if rf_file is
+            given, the events with at least one accepted receiver function in rfs.h5.
+
+            The first run downloads the Natural Earth coastlines (Cartopy); if Cartopy or the data are not
+            available, the azimuthal equidistant map is drawn as a polar plot without continents.
+
+        JSON config keys:
+            inventory_file    [REQUIRED] StationXML
+            catalog_file      [REQUIRED] QuakeML catalog (e.g. the one used by rf_cut)
+            output_file       [REQUIRED] Figure (png, pdf, svg ...)
+            rf_file           [OPTIONAL] rfs.h5 of rf_compute: mark the events with accepted RFs
+            networks/stations [OPTIONAL] Inventory filters, wildcards allowed (default: "*")
+            min/max_distance  [OPTIONAL] Distance range in deg (default: 30-90)
+            min_magnitude     [OPTIONAL] Minimum magnitude (default: 5.5)
+            color_by          [OPTIONAL] depth or magnitude (default: depth); symbol size is always magnitude
+            projection        [OPTIONAL] azimuthal_equidistant (default), orthographic (globe, < 90 deg),
+                                         robinson, mollweide or platecarree; centred on the network
+            land_color        [OPTIONAL] Colour of the continents (default: #e8dcc4)
+            ocean_color       [OPTIONAL] Colour of the sea (default: #cfe3f3)
+            resolution        [OPTIONAL] Natural Earth resolution: 110m, 50m or 10m (default: 110m)
+            distance_circles  [OPTIONAL] Circles in deg (default: [30, 60, 90, 120, 150])
+            baz_rose          [OPTIONAL] Back-azimuth rose diagram (default: true)
+            baz_bin           [OPTIONAL] Rose bin width in deg (default: 10)
+            title             [OPTIONAL] Figure title (default: automatic)
+            show              [OPTIONAL] Open the figure interactively (default: false)
+
+        Usage Examples:
+
+            surfquake rf_map --generate config_rf_map.json
+            surfquake rf_map -c config_rf_map.json
+        """)
+    if cfg is None:
+        return
+    plot_event_map(cfg)
 
 if __name__ == "__main__":
     freeze_support()
