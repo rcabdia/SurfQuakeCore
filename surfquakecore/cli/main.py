@@ -182,6 +182,10 @@ def _create_actions():
             name="ant_cross_stack", run=_ant_cross_stack,
             description="Cross Correlate and Stack Noise matrix"),
 
+        "ant_clock": _CliActions(
+            name="ant_clock", run=_ant_clock,
+            description="Clock-drift polynomials (BIC) from ANT daily stacks"),
+
         "rf_cut": _CliActions(
             name="rf_cut", run=_rf_cut,
             description="Cut teleseismic event windows for receiver functions"),
@@ -285,7 +289,7 @@ def _command_groups():
         ],
         "Section 6: PPSD / Ambient Noise": [
             "ppsdDB", "ppsdPlot", "ant_create_dict",
-            "ant_process_matrix", "ant_cross_stack", "cwt_aftan", "ellipticity", "ellipplot",
+            "ant_process_matrix", "ant_cross_stack", "ant_clock", "cwt_aftan", "ellipticity", "ellipplot",
         ],
         "Section 7: Receiver Functions": [
             "rf_cut", "rf_compute", "rf_plot", "rf_hk", "rf_ccp", "rf_map",
@@ -4164,6 +4168,144 @@ def _ant_cross_stack():
         stacker.rotate_specific_daily()
 
     print(f"\nDone. Results written under: {input_path}")
+
+
+def _ant_clock():
+    """
+    Command-line interface for automatic clock-drift polynomials from ANT daily stacks.
+    """
+
+    import json
+    from argparse import ArgumentParser, RawDescriptionHelpFormatter
+    from surfquakecore.ant.clock_drift import ClockDrift, ClockDriftConfig
+
+    def make_abs(path):
+        return os.path.abspath(os.path.expanduser(path))
+
+    DEFAULT_CONFIG = {
+        "input_path": "/path/to/output/stack_daily",
+        "output_path": "/path/to/output/clock",
+        "channels": ["ZZ"],
+        "stations": [],
+        "metadata": None,
+        "freqmin": 0.05,
+        "freqmax": 0.2,
+        "corners": 4,
+        "reference": "mean",
+        "ref_iterations": 1,
+        "max_lag": 5.0,
+        "mode": "branches",
+        "vmin": None,
+        "vmax": None,
+        "min_cc": 0.5,
+        "deg_min": 1,
+        "deg_max": 4,
+        "outlier_k": 3.0,
+        "weighted": True,
+        "plot": True
+    }
+
+    arg_parse = ArgumentParser(
+        prog="ant_clock",
+        description="Clock-drift polynomials from ANT daily (moving-window) stacks",
+        formatter_class=RawDescriptionHelpFormatter,
+        epilog="""
+        Overview:
+
+            Reads the *_daily pickles written by 'ant_cross_stack' (daily_stacks: true)
+            and, for every station pair:
+
+                1. Pre-processes each window (demean, taper, band-pass and optional
+                   group-velocity window vmin-vmax on both branches)
+                2. Builds a reference: the mean of all windows (re-aligned and
+                   re-stacked ref_iterations times) or one window chosen by index
+                3. Measures the shift of every window against the reference with
+                   sub-sample precision (parabolic interpolation of the CC peak)
+                     mode "branches": clock = (causal - reversed acausal) / 2,
+                                      cancels symmetric velocity changes
+                     mode "full":     whole trace, as in ISP
+                4. Keeps windows with CC >= min_cc and fits polynomials of degree
+                   deg_min..deg_max, choosing the degree with the lowest BIC:
+                     pass 1: all windows -> reject outliers whose residual exceeds
+                             outlier_k * 1.4826 * MAD
+                     pass 2: inliers only -> final polynomial
+                5. Writes one pickle per pair (ISP keys + BIC/outliers), a PNG and
+                   clock_summary.txt with the coefficients (ascending: c0 c1 ...)
+
+            Shift > 0 means the window arrives late with respect to the reference.
+            Pairs give the relative error between the two stations' clocks.
+
+        JSON config keys:
+            input_path     [REQUIRED] stack_daily directory
+            output_path    [REQUIRED] Directory for the clock results
+            channels       [OPTIONAL] Cross-components to use, e.g. ["ZZ"] ([] = all)
+            stations       [OPTIONAL] Station whitelist ([] = all)
+            metadata       [OPTIONAL] Inventory to read OBS skews (ISP description convention)
+            freqmin/max    [OPTIONAL] Band-pass in Hz (default 0.05-0.2)
+            corners        [OPTIONAL] Filter corners (default 4)
+            reference      [OPTIONAL] "mean" or integer window index (default "mean")
+            ref_iterations [OPTIONAL] Re-alignments of the mean reference (default 1)
+            max_lag        [OPTIONAL] Maximum shift searched, s (default 5)
+            mode           [OPTIONAL] "branches" or "full" (default "branches")
+            vmin/vmax      [OPTIONAL] Group-velocity window in km/s (default null = whole trace)
+            min_cc         [OPTIONAL] Minimum CC to use a window (default 0.5)
+            deg_min/max    [OPTIONAL] Polynomial degrees tested (default 1..4)
+            outlier_k      [OPTIONAL] Outlier threshold in robust sigmas, 0 = off (default 3)
+            weighted       [OPTIONAL] Weight the fit by the CC (default true)
+            plot           [OPTIONAL] Save a PNG per pair (default true)
+
+        Usage Examples:
+
+            surfquake ant_clock --generate config_clock.json
+            surfquake ant_clock -c config_clock.json
+        """
+    )
+
+    arg_parse.add_argument("-c", "--config", help="Path to the JSON configuration file",
+                           type=str, required=False, default=None)
+    arg_parse.add_argument("--generate", help="Write a template JSON config to the given path and exit",
+                           type=str, required=False, default=None, metavar="OUTPUT_JSON")
+
+    parsed_args = arg_parse.parse_args()
+
+    if parsed_args.generate:
+        out = make_abs(parsed_args.generate)
+        os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+        with open(out, "w") as fh:
+            json.dump(DEFAULT_CONFIG, fh, indent=4)
+        print(f"Template config written to {out}")
+        return
+
+    if not parsed_args.config:
+        arg_parse.error("argument -c/--config is required (or use --generate to create a template)")
+
+    config_path = make_abs(parsed_args.config)
+    with open(config_path) as fh:
+        cfg = json.load(fh)
+
+    for key in ("input_path", "output_path"):
+        if key not in cfg:
+            raise KeyError(f"Required key '{key}' missing from config {config_path}")
+
+    unknown = set(cfg) - set(DEFAULT_CONFIG)
+    if unknown:
+        print(f"Warning: unknown config keys ignored: {sorted(unknown)}")
+
+    print("Input Configuration")
+    print(json.dumps(cfg, indent=4))
+
+    params = {k: cfg.get(k, DEFAULT_CONFIG[k]) for k in DEFAULT_CONFIG
+              if k not in ("input_path", "output_path", "channels", "stations", "metadata")}
+    clock_cfg = ClockDriftConfig(**params)
+
+    inventory = None
+    if cfg.get("metadata"):
+        from obspy import read_inventory
+        inventory = read_inventory(make_abs(cfg["metadata"]))
+
+    ClockDrift(clock_cfg, inventory=inventory).run(
+        make_abs(cfg["input_path"]), make_abs(cfg["output_path"]),
+        channels=cfg.get("channels") or None, stations=cfg.get("stations") or None)
 
 
 def _cwt_aftan():
