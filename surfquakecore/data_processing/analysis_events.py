@@ -278,6 +278,10 @@ class AnalysisEvents:
         tr.stats.inclination = incidence_angle
         return tr
 
+    def _cf_both(self):
+        """True when the plot shows seismograms and characteristic functions together."""
+        return str((self.plot_config or {}).get("cf_mode", "both")).lower() == "both"
+
     def _clean_traces(self, traces: List[Trace]) -> Stream:
         """
         Filter out empty or invalid Trace objects and return an ObsPy Stream.
@@ -349,7 +353,8 @@ class AnalysisEvents:
                     del results
                     gc.collect()
 
-                    sp = StreamProcessing(full_stream, self.config, self.inventory)
+                    sp = StreamProcessing(full_stream, self.config, self.inventory,
+                                          keep_background=self._cf_both())
                     full_stream = sp.run_stream_processing()
 
                     if self.order_preference == "stream_first":
@@ -366,7 +371,7 @@ class AnalysisEvents:
 
                     # --- Plot if requested ---
                     if full_stream is not None and plot and len(full_stream) > 0:
-                        plotter = PlotProj(full_stream, plot_config=self.plot_config, interactive=interactive,
+                        plotter = PlotProj(full_stream, plot_config=self.plot_config, background=sp.background, interactive=interactive,
                                            inventory=self.inventory)
                         full_stream = plotter.plot()
 
@@ -470,7 +475,8 @@ class AnalysisEvents:
                         del results
                         gc.collect()
 
-                        sp = StreamProcessing(full_stream, self.config, self.inventory)
+                        sp = StreamProcessing(full_stream, self.config, self.inventory,
+                                          keep_background=self._cf_both())
                         full_stream = sp.run_stream_processing()
 
                         if self.order_preference == "stream_first":
@@ -488,7 +494,7 @@ class AnalysisEvents:
 
                         # --- Plot if requested ---
                         if full_stream is not None and plot and len(full_stream) > 0:
-                            plotter = PlotProj(full_stream, plot_config=self.plot_config, interactive=interactive,
+                            plotter = PlotProj(full_stream, plot_config=self.plot_config, background=sp.background, interactive=interactive,
                                                inventory=self.inventory)
                             try:
                                 full_stream = plotter.plot()
@@ -606,7 +612,8 @@ class AnalysisEvents:
                 gc.collect()
 
                 # 3. Trace-level and stream-level processing — order depends on user preference
-                sp = StreamProcessing(full_stream, self.config, self.inventory)
+                sp = StreamProcessing(full_stream, self.config, self.inventory,
+                                          keep_background=self._cf_both())
                 full_stream = sp.run_stream_processing()
 
                 if self.order_preference == "stream_first":
@@ -623,7 +630,7 @@ class AnalysisEvents:
 
                 # 5. Plot — optional
                 if full_stream and plot:
-                    plotter = PlotProj(full_stream, plot_config=self.plot_config, inventory=self.inventory,
+                    plotter = PlotProj(full_stream, plot_config=self.plot_config, background=sp.background, inventory=self.inventory,
                                        interactive=interactive, data_files=data_files)
                     full_stream = plotter.plot()
 

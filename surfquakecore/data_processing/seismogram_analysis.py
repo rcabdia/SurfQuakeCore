@@ -352,11 +352,17 @@ class StreamProcessing:
                       "kurtosis", "cut_stream", "algebra", "chop", "deconv", "cross_spectrum", "cwt_cf", "snr",
                       "entropy", "envelope", "normalize", "dop_filter"}
 
+    # Steps whose output is a characteristic function (the seismogram is replaced)
+    CF_METHODS = {"kurtosis", "cwt_cf", "snr", "entropy", "envelope"}
+
     def __init__(self, stream: Stream, config: list, inventory: Optional[Inventory] = None, **kwargs):
         self.stream = stream
         self.config = config
         self.inventory = inventory
         self.kwargs = kwargs
+        # keep_background=True: copy of the stream just before the first CF step,
+        # so the plot can show seismogram and CF together (plotting cf_mode: both)
+        self.background = None
 
     def run_stream_processing(self) -> Stream:
         """
@@ -374,6 +380,10 @@ class StreamProcessing:
 
                 if method_name not in self.STREAM_METHODS:
                     continue  # skip unknown or trace-level methods
+
+                if (method_name in self.CF_METHODS and self.background is None
+                        and self.kwargs.get("keep_background", False)):
+                    self.background = self.stream.copy()  # seismograms before the first CF
 
                 if method_name == "stack":
                     self.stream = self.apply_stack(step)

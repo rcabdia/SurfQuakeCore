@@ -119,6 +119,7 @@ class PlotProj:
             "fast": False,  # QDP-style min/max decimated plotting
             "fast_points": 1000,
             "back2future": False,
+            "cf_mode": "both",  # characteristic functions: seismogram + CF ('alone': only CFs)
             "backend": "TkAgg"}
 
 
@@ -128,6 +129,23 @@ class PlotProj:
         # Override defaults with user config if provided
         if plot_config:
             self.plot_config.update(plot_config)
+
+        # Characteristic functions (cf_mode):
+        #   alone: only the CFs are plotted, commands act on them (as before)
+        #   both : seismograms (left y-axis) + CFs (right y-axis) in the standard plot,
+        #          commands act on the seismograms; overlay / record show only the CFs.
+        #          'background' = the seismograms before the first CF step.
+        self.cf_traces = None
+        self._cf_axes = []
+        background = kwargs.pop("background", None)
+        cf_mode = str(self.plot_config.get("cf_mode", "both")).lower()
+        if cf_mode not in ("alone", "both"):
+            print(f"[WARNING] cf_mode '{cf_mode}' not recognized (alone|both), using 'alone'")
+            cf_mode = "alone"
+        self.plot_config["cf_mode"] = cf_mode
+        if cf_mode == "both" and background is not None and len(background) > 0:
+            self.cf_traces = list(self.trace_list)  # the CFs, kept as computed
+            self.trace_list = [tr for tr in background]  # the seismograms: what commands act on
 
         # NEW: pristine backup only if requested (copy can be slow for large datasets)
         if self.plot_config.get("back2future", False):
@@ -159,8 +177,6 @@ class PlotProj:
         self._hover = None  # (trace_id, line, label, pick_time) when hovering a pick
         self._hover_tol_px = 8  # pixel tolerance for hover hit testing
         self._tf_views = []  # spectrogram / CWT windows that show and edit picks
-
-        self.trace_list = list(stream)
 
         # Keys that must not be changed from the plot config
         self._RC_BLACKLIST = {"backend", "interactive"}
@@ -481,6 +497,7 @@ class PlotProj:
 
     def plot(self, page=0):
         backend = "Agg" if not self.plot_config.get("show_plot", True) else self.plot_config["backend"]
+        result = self.cf_traces if self.cf_traces else None  # cf_mode both: the output stays the CFs
         mplt.use(backend)
 
         self._rc = self._get_rcparams()
@@ -494,7 +511,7 @@ class PlotProj:
                 for p in range(n_pages):
                     self.current_page = p
                     self._plot_standard_traces(page=p)
-                return self.trace_list
+                return result or self.trace_list
 
             self.current_page = page
             if plot_type == "record":
@@ -504,7 +521,7 @@ class PlotProj:
             elif plot_type == "standard":
                 self._plot_standard_traces(page=page)
 
-        return self.trace_list
+        return result or self.trace_list
 
     def _plot_standard_traces(self, page):
         plt.close(self.fig)
@@ -567,11 +584,15 @@ class PlotProj:
 
             # One single plotting call per trace
             lw = self._rc.get("lines.linewidth", 0.75)
+            cf = self._cf_for(tr) if self.cf_traces else None
+            seis_kw = {"alpha": 0.6} if cf is not None else {}  # seismogram in second plane
             if use_fast:
-                FastLine(ax, tr, n_points=fast_points, linewidth=lw, label=label)
+                FastLine(ax, tr, n_points=fast_points, linewidth=lw, label=label, **seis_kw)
             else:
                 t = tr.times("matplotlib")
-                ax.plot(t, tr.data, linewidth=lw, label=label)
+                ax.plot(t, tr.data, linewidth=lw, label=label, **seis_kw)
+            if cf is not None:
+                self._draw_cf(ax, cf, lw, fast_points if use_fast else None)
 
             # --- Plot theoretical arrivals and origin time if present ---
             arrivals = tr.stats.get("geodetic", {}).get("arrivals", [])
@@ -688,12 +709,51 @@ class PlotProj:
             self._register_span_selector()
             plt.show(block=True)
 
+    # ==================================================================
+    #  CHARACTERISTIC FUNCTIONS WITH THE SEISMOGRAMS (cf_mode: both)
+    # ==================================================================
+    CF_COLOR = "tab:orange"
+
+    def _cf_for(self, tr):
+        """CF of a seismogram (same id, else same station + component, else same station),
+        cut to the seismogram time span. None if there is none."""
+        if not self.cf_traces:
+            return None
+        sta, comp = tr.stats.station, tr.stats.channel[-1:]
+        candidates = ([c for c in self.cf_traces if c.id == tr.id]
+                      or [c for c in self.cf_traces if c.stats.station == sta and c.stats.channel[-1:] == comp]
+                      or [c for c in self.cf_traces if c.stats.station == sta])
+        for c in candidates:
+            if c.stats.endtime > tr.stats.starttime and c.stats.starttime < tr.stats.endtime:
+                cut = c.slice(tr.stats.starttime, tr.stats.endtime)  # same time span as the seismogram
+                if cut.stats.npts > 1:
+                    return cut
+        return None
+
+    def _draw_cf(self, ax, cf, lw, fast_points=None):
+        """CF on a right y-axis. The CF axis is put below the seismogram axis, so picks,
+        hover, crosshair and selections keep working on the seismogram."""
+        ax2 = ax.twinx()
+        ax2.set_zorder(ax.get_zorder() - 1)
+        ax.patch.set_visible(False)  # the CF axis behind must be visible
+        if fast_points is not None:
+            FastLine(ax2, cf, n_points=fast_points, linewidth=lw, color=self.CF_COLOR)
+        else:
+            ax2.plot(cf.times("matplotlib"), cf.data, linewidth=lw, color=self.CF_COLOR)
+        ax2.tick_params(axis="y", colors=self.CF_COLOR, labelsize=self._rc.get("ytick.labelsize", 7))
+        ax2.set_ylabel("CF", color=self.CF_COLOR, fontsize=7)
+        self._cf_axes.append(ax2)
+
+    def _cf_or_traces(self):
+        """Traces for overlay / record section: only the CFs in cf_mode both."""
+        return list(self.cf_traces) if self.cf_traces else self.trace_list
+
     def _plot_record_section(self):
 
         plt.close(self.fig)
 
         cfg = self.plot_config
-        traces = self.trace_list
+        traces = self._cf_or_traces()
         phase_curves = defaultdict(list)
         N_traces = len(traces)
 
@@ -839,7 +899,7 @@ class PlotProj:
             plt.show(block=True)
 
     def _plot_overlay_traces(self):
-        traces = self.trace_list
+        traces = self._cf_or_traces()
 
         if len(traces) == 0:
             print("No traces to plot.")
