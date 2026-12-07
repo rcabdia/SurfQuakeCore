@@ -525,13 +525,12 @@ class NllManager:
             waves.append("P")
         if self.nll_config.grid_configuration.s_wave_type:
             waves.append("S")
-        if self.nll_config.grid_configuration.model == "1D":
-            # in 1D the grid origin is the SW corner: measure DISTANCE_LIMIT from the centre of the grid
-            g = self.nll_config.grid_configuration
-            lat_c, lon_c = calculate_destination_coordinates(latitude, longitude, 0.5 * (int(g.x) - 1) * g.dx,
-                                                             0.5 * (int(g.y) - 1) * g.dy)
-        else:
-            lat_c, lon_c = latitude, longitude  # in 3D the grid origin is already the centre
+
+        # LATITUDE/LONGITUDE is the SW corner of the grid (1D and 3D):
+        # measure DISTANCE_LIMIT from the centre of the grid
+        g = self.nll_config.grid_configuration
+        lat_c, lon_c = calculate_destination_coordinates(latitude, longitude, 0.5 * (int(g.x) - 1) * g.dx,
+                                                         0.5 * (int(g.y) - 1) * g.dy)
         self.stations_to_nll_v2(lat_c, lon_c, depth, limit)
 
         for wave in waves:
