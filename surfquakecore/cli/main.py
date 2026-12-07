@@ -4758,6 +4758,14 @@ def _rf_compute():
                                  EVENT_ID           that event at every station
             plot             [OPTIONAL] Record-section figures (default: true)
             plot_dir         [OPTIONAL] Folder of the figures (default: <output folder>/rf_figures)
+            save_individual  [OPTIONAL] Also write every accepted receiver function as individual H5 files,
+                                        one per component, readable by quick / processing (default: true)
+            save_individual_dir [OPTIONAL] Folder of those files (default: <output folder>/rfs_individual),
+                                        one subfolder per station: NET.STA/NET.STA.LOC.CHA.EVENT_ID.h5
+                                        (CHA = band code + R/T or Q/T). starttime = P arrival - time_shift;
+                                        header stats.geodetic as written by processing (event, distance,
+                                        az, baz, incidence and the P arrival). Files of previous runs in the
+                                        processed station folders are replaced.
 
         Usage Examples:
 

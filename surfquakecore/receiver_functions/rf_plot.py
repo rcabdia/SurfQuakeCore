@@ -186,7 +186,11 @@ def plot_hk(sta, records, res, path, tmin=-5.0, tmax=30.0, show=False):
 
     m = res["matrix"]
     im = ax2.pcolormesh(res["H_arr"], res["k_arr"], m, cmap="viridis", shading="auto")
-    fig.colorbar(im, ax=ax2, label="Stack amplitude")
+    # square H-k panel, independent of the height of the record section, anchored at the top
+    ax2.set_box_aspect(1)
+    ax2.set_anchor("N")
+    cax = ax2.inset_axes([1.04, 0.0, 0.04, 1.0])
+    fig.colorbar(im, cax=cax, label="Stack amplitude")
     ax2.contour(res["H_arr"], res["k_arr"], res["error_mask"].astype(float), levels=[0.5], colors="w",
                 linewidths=1.0)
     if len(res.get("H_boot", [])):

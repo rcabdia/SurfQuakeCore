@@ -30,8 +30,12 @@ ObsPy's ZNE->LQT rotation points opposite to R, so it is flipped).
 import json
 import os
 
+import glob
+
 import h5py
 import numpy as np
+from obspy import Trace, UTCDateTime
+from obspy.geodetics import gps2dist_azimuth
 from obspy.signal.filter import bandpass
 from obspy.signal.rotate import rotate_ne_rt, rotate_zne_lqt
 
@@ -66,6 +70,8 @@ DEFAULT_COMPUTE_CONFIG = {
     "reject_file": None,
     "plot": True,
     "plot_dir": None,
+    "save_individual": True,
+    "save_individual_dir": None,
 }
 
 # For each rotation, the name of each axis and the aliases accepted in 'components'
@@ -220,6 +226,61 @@ def quality_control(rf, time, info, snr, phase, qc, rotation="ZRT"):
     return len(reasons) == 0, reasons, metrics
 
 
+def write_individual_rfs(folder, sta_key, sta_attrs, event_id, event_attrs, rfs, components, delta, tshift):
+    """
+    Write one H5 file per component of an accepted receiver function, readable by quick / processing.
+
+    File: <folder>/NET.STA/NET.STA.LOC.CHA.EVENT_ID.h5, with CHA = band code + component (e.g. HHR).
+    starttime = P arrival - tshift, so the direct P is tshift seconds after the first sample.
+    Header: stats.geodetic as written by processing (analysis_events._set_header):
+        {'otime': origin timestamp, 'geodetic': [dist_km, az, baz, incidence],
+         'event': [evla, evlo, evdp], 'arrivals': [{'phase', 'time', 'ray_param', 'incident_angle'}]}
+    """
+    key_net, _, key_sta = sta_key.partition(".")
+    net = str(sta_attrs.get("network", "") or key_net)
+    sta = str(sta_attrs.get("station", "") or key_sta)
+    # band code and location from the channels used by rf_cut (e.g. '9H.TR03..HHZ')
+    loc, band = "", "HH"
+    channels = event_attrs.get("channels") or []
+    if isinstance(channels, str):
+        try:
+            channels = json.loads(channels)
+        except ValueError:
+            channels = [channels]
+    if channels:
+        parts = str(channels[0]).split(".")
+        if len(parts) == 4:
+            loc, band = parts[2], parts[3][:2]
+
+    otime = UTCDateTime(event_attrs["otime"])
+    p_time = otime + float(event_attrs["atime"])
+    evla, evlo = float(event_attrs["evla"]), float(event_attrs["evlo"])
+    evdp = float(event_attrs.get("evdp", 0.0))
+    dist_m, az, baz = gps2dist_azimuth(evla, evlo, float(sta_attrs["stla"]), float(sta_attrs["stlo"]))
+    inc = float(event_attrs.get("incident_angle", np.nan))
+    arrival = {"phase": str(event_attrs.get("phase", "P")), "time": p_time.timestamp,
+               "ray_param": float(event_attrs.get("ray_param", np.nan)), "incident_angle": inc}
+
+    out_dir = os.path.join(folder, sta_key)
+    os.makedirs(out_dir, exist_ok=True)
+    paths = []
+    for row, comp in enumerate(components):
+        tr = Trace(data=np.asarray(rfs[row], dtype=np.float32))
+        tr.stats.network, tr.stats.station, tr.stats.location = net, sta, loc
+        tr.stats.channel = f"{band}{comp}"
+        tr.stats.delta = delta
+        tr.stats.starttime = p_time - tshift
+        tr.stats["geodetic"] = {
+            "otime": otime.timestamp,
+            "geodetic": [dist_m / 1000.0, az, baz, inc],
+            "event": [evla, evlo, evdp],
+            "arrivals": [arrival]}
+        path = os.path.join(out_dir, f"{tr.id}.{event_id}.h5")
+        tr.write(path, format="H5")
+        paths.append(path)
+    return paths
+
+
 class RFComputer:
 
     def __init__(self, cfg):
@@ -235,6 +296,11 @@ class RFComputer:
         if rotation not in _ALIASES:
             raise ValueError("rotation must be 'ZRT' or 'LQT'")
         rules = read_reject_file(cfg.get("reject_file"))
+        indiv_dir = None
+        if cfg.get("save_individual", True):
+            indiv_dir = os.path.abspath(os.path.expanduser(
+                cfg.get("save_individual_dir") or os.path.join(os.path.dirname(output_file), "rfs_individual")))
+        n_files = 0
 
         n_total = n_acc = 0
         with h5py.File(input_file, "r") as fin, h5py.File(output_file, "w") as fout:
@@ -275,6 +341,11 @@ class RFComputer:
                     if k in gin.attrs:
                         gout.attrs[k] = gin.attrs[k]
                 n_sta = n_sta_acc = 0
+                sta_attrs = {k: _decode(v) for k, v in gin.attrs.items()}
+                if indiv_dir:
+                    # files of a previous run are removed, so the folder matches the accepted RFs of this run
+                    for old in glob.glob(os.path.join(indiv_dir, sta, f"{sta}.*.h5")):
+                        os.remove(old)
                 for ev in sorted(gin.keys()):
                     d = gin[ev]
                     a = {k: _decode(v) for k, v in d.attrs.items()}
@@ -308,6 +379,12 @@ class RFComputer:
                             attrs[k] = a[k]
                     for k, v in attrs.items():
                         dout.attrs[k] = to_attr(v)
+                    if accepted and indiv_dir:
+                        try:
+                            n_files += len(write_individual_rfs(indiv_dir, sta, sta_attrs, ev, a, rfs, components,
+                                                                record["delta"], float(cfg["time_shift"])))
+                        except Exception as e:
+                            print(f"[WARN] {sta} {ev}: individual RF files not written ({e})")
                     n_sta += 1
                     n_sta_acc += int(accepted)
                 print(f"   {sta}: {n_sta} receiver functions, {n_sta_acc} accepted")
@@ -315,6 +392,8 @@ class RFComputer:
                 n_acc += n_sta_acc
 
         print(f"\n[INFO] {n_total} receiver functions ({n_acc} accepted) written to {output_file}")
+        if indiv_dir:
+            print(f"[INFO] {n_files} individual RF files (accepted, one per component) written to {indiv_dir}")
         if cfg.get("plot", True) and n_total:
             from surfquakecore.receiver_functions.rf_plot import plot_station_sections
             plot_dir = cfg.get("plot_dir") or os.path.join(os.path.dirname(output_file), "rf_figures")
