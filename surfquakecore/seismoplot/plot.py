@@ -1088,6 +1088,21 @@ class PlotProj:
         except Exception:
             pass
 
+    def _reprompt(self):
+        """
+        A window callback (FK, spectrogram/CWT picks, locked window...) printed
+        while the command prompt waits for input: readline does not redraw its
+        line, so show '>> ' again with what the user had already typed.
+        """
+        if not self._prompt_open:
+            return
+        try:
+            import readline
+            typed = readline.get_line_buffer()
+        except Exception:
+            typed = ""
+        print(f"\n>> {typed}", end="", flush=True)
+
     def _window_locked(self):
         """True (and a one-time hint) when an event arrives while the prompt is running."""
         if not self._prompt_open:
@@ -1095,7 +1110,8 @@ class PlotProj:
         if not getattr(self, "_lock_notice_shown", False):
             self._lock_notice_shown = True
             print("\n[INFO] The seismogram window is locked while the command prompt is active. "
-                  "Type 'p' to return to picking mode.\n>> ", end="", flush=True)
+                  "Type 'p' to return to picking mode.")
+            self._reprompt()
         return True
 
     def _setup_pick_interaction(self):
@@ -1984,6 +2000,12 @@ class PlotProj:
         print(f"[INFO] Pick added: {tr.id} at {t.strftime('%H:%M:%S.%f')[:-3]}, phase ({phase},{polarity})")
 
     def _tf_on_key(self, view, event):
+        try:
+            self._tf_on_key_inner(view, event)
+        finally:
+            self._reprompt()
+
+    def _tf_on_key_inner(self, view, event):
         key = event.key.lower() if event.key else ""
         quick = {"1": ("P", "?"), "2": ("P", "U"), "3": ("P", "D"),
                  "4": ("S", "?"), "5": ("S", "U"), "6": ("S", "D")}
@@ -2000,7 +2022,10 @@ class PlotProj:
 
     def _tf_on_click(self, view, event):
         if getattr(event, "dblclick", False) and event.button == MouseButton.LEFT:
-            self._tf_dialog_pick(view, event)
+            try:
+                self._tf_dialog_pick(view, event)
+            finally:
+                self._reprompt()
 
     def _tf_dialog_pick(self, view, event):
         """Pick asking phase / polarity / event in the terminal (like 'e' / double-click)."""
@@ -2009,7 +2034,7 @@ class PlotProj:
             # inside it would mix both. Quick keys need no typing.
             print("\n[INFO] While the command prompt is active, pick here with keys 1-6 "
                   "(1 P?, 2 PU, 3 PD, 4 S?, 5 SU, 6 SD) and delete with d. "
-                  "'e' and double-click work after 'p'.\n>> ", end="", flush=True)
+                  "'e' and double-click work after 'p'.")
             return
         tr, t = self._tf_cursor(view, event, "time-frequency")
         if tr is None:
@@ -2507,6 +2532,13 @@ class PlotProj:
 
 
     def _on_fk_key_press(self, event):
+        """FK window keys (1-6 method, e slowness map); the prompt line is shown again after."""
+        try:
+            self._on_fk_key_press_inner(event)
+        finally:
+            self._reprompt()
+
+    def _on_fk_key_press_inner(self, event):
 
         method_map = {
             '1': "FK",
