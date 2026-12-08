@@ -1939,10 +1939,10 @@ def plot_cwt_ftan(result: dict,
                  + (f"  az={azim:.1f}°" if not np.isnan(azim) else "")
                  + f"  branch={branch}  [{wt_label}]")
 
-    fig = plt.figure(figsize=(20, 7))
-    gs  = gridspec.GridSpec(1, 4, width_ratios=[3, 2.5, 2.5, 1.2],
-                            wspace=0.38, left=0.05, right=0.97,
-                            top=0.88, bottom=0.11)
+    fig = plt.figure(figsize=(16, 6.2))
+    gs  = gridspec.GridSpec(1, 4, width_ratios=[1, 1, 1, 0.35],
+                            wspace=0.22, left=0.05, right=0.95,
+                            top=0.76, bottom=0.12)
     ax_map  = fig.add_subplot(gs[0])   # CWT amplitude map
     ax_phv  = fig.add_subplot(gs[1])   # phase velocity branches  ← now panel 2
     ax_disp = fig.add_subplot(gs[2])   # dispersion curves        ← now panel 3
@@ -1954,6 +1954,7 @@ def plot_cwt_ftan(result: dict,
         ax.set_xscale('log')
         ax.xaxis.set_major_formatter(ticker.ScalarFormatter())
         ax.xaxis.set_major_locator(ticker.LogLocator(base=10, subs=[1, 2, 3, 5, 7]))
+        ax.xaxis.set_minor_formatter(ticker.NullFormatter())   # no '4x10^0' labels
         ax.set_xlim(per_min, per_max)
 
     # ================================================================== #
@@ -1963,7 +1964,14 @@ def plot_cwt_ftan(result: dict,
     v_lo  = valid.min() if len(valid) else -15
     pcm = ax_map.contourf(per_axis, vel_axis, amp,
                           levels=120, cmap=cmap, vmin=v_lo, vmax=0)
-    fig.colorbar(pcm, ax=ax_map, pad=0.02, shrink=0.85).set_label('Power [dB]', fontsize=8)
+    # colour bar on top of the group-velocity map (follows the square axes)
+    cax = ax_map.inset_axes([0.0, 1.03, 1.0, 0.04])
+    cb = fig.colorbar(pcm, cax=cax, orientation='horizontal')
+    cb.ax.xaxis.set_ticks_position('top')
+    cb.ax.xaxis.set_label_position('top')
+    cb.set_label('Power [dB]', fontsize=8)
+    cb.ax.xaxis.set_major_locator(ticker.MaxNLocator(6))
+    cb.ax.tick_params(labelsize=7)
 
     # ridge dots
     for k in range(gv.shape[0]):
@@ -1982,9 +1990,10 @@ def plot_cwt_ftan(result: dict,
     ax_map.set_ylim(vmin_p, vmax_p)          # ← shared y-limits
     ax_map.set_xlabel('Period [s]', fontsize=10)
     ax_map.set_ylabel('Group Velocity [km/s]', fontsize=10)
-    ax_map.set_title('CWT amplitude map', fontsize=10)
+    ax_map.set_title('CWT amplitude map', fontsize=10, pad=34)   # above the colour bar
     ax_map.legend(fontsize=7, loc='upper right')
     ax_map.grid(True, alpha=0.15, ls='--', color='w')
+    ax_map.set_box_aspect(1)                     # square panel
 
     # ================================================================== #
     # Panel 2 — Phase velocity branches                                  #
@@ -2032,6 +2041,7 @@ def plot_cwt_ftan(result: dict,
     ax_phv.set_ylabel('Phase Velocity [km/s]', fontsize=10)
     ax_phv.set_title('Phase vel. branches', fontsize=10)
     ax_phv.grid(True, alpha=0.25, ls='--')
+    ax_phv.set_box_aspect(1)                     # square panel
 
     # ================================================================== #
     # Panel 3 — Dispersion curves (group + selected phase)               #
@@ -2070,6 +2080,7 @@ def plot_cwt_ftan(result: dict,
     ax_disp.set_title('Dispersion curves', fontsize=10)
     ax_disp.legend(fontsize=7)
     ax_disp.grid(True, alpha=0.25, ls='--')
+    ax_disp.set_box_aspect(1)                     # square panel
 
     # ================================================================== #
     # Panel 4 — EGF waveform                                             #
@@ -2081,16 +2092,15 @@ def plot_cwt_ftan(result: dict,
     if peak > 0:
         wf /= peak
 
-    ax_egf.plot(wf, t_arr[mask_t], color='steelblue', lw=0.8)
-    ax_egf.fill_betweenx(t_arr[mask_t], 0, wf,
-                         where=wf >= 0, color='steelblue', alpha=0.35)
-    ax_egf.fill_betweenx(t_arr[mask_t], 0, wf,
-                         where=wf <  0, color='tomato',    alpha=0.35)
-    ax_egf.axhspan(delta / vmax_p, delta / vmin_p,
-                   color='gold', alpha=0.15)
+    t_show = t_arr[mask_t]
+    ax_egf.plot(wf, t_show, color='C0', lw=0.8)                  # full EGF, default blue
+    win = (t_show >= delta / vmax_p) & (t_show <= delta / vmin_p)
+    if win.any():                                                # part used: red on top
+        ax_egf.plot(np.where(win, wf, np.nan), t_show, color='red', lw=1.0, zorder=3)
     ax_egf.axvline(0, color='k', lw=0.5, alpha=0.4)
     ax_egf.set_ylim(0, t_max_show)
     ax_egf.set_xlim(-1.5, 1.5)
+    ax_egf.set_box_aspect(1 / 0.35)                # same height as the square panels
     ax_egf.set_xlabel('Amp.\n(norm.)', fontsize=8)
     ax_egf.yaxis.set_label_position('right')
     ax_egf.yaxis.tick_right()

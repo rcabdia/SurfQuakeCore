@@ -4167,6 +4167,8 @@ def _ant_cross_stack():
         print("\nRunning daily horizontal rotation...")
         stacker.rotate_specific_daily()
 
+    stacker.organize_outputs()
+
     print(f"\nDone. Results written under: {input_path}")
 
 

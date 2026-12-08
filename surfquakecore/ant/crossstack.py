@@ -66,19 +66,22 @@ class noisestack:
 
         # Pickles de entrada — se leen desde input_files_path
         self.pickle_files = []
-        for pickle_file in os.listdir(self.input_files_path):  # ← CAMBIO
+        for pickle_file in os.listdir(self.input_files_path):
             for jj in range(len(self.channel)):
                 if self.channel[jj] in pickle_file:
                     self.pickle_files.append(pickle_file)
 
         # Ficheros ya procesados — se comprueban en stack de output
+        # Walk the sub-folders too (ZZ/, RR/, TT/, others/ created by organize_outputs),
+        # otherwise a re-run would not see the stacks already sorted and would redo them.
         # Names are stored without the .h5 extension, so stacks written by older
         # versions (no extension) are also recognised as done.
         self.stack_files_path_done = set()
-        for stack_file in os.listdir(self.stack_files_path):
-            if stack_file.endswith(self.STACK_EXT):
-                stack_file = stack_file[:-len(self.STACK_EXT)]
-            self.stack_files_path_done.add(stack_file)
+        for _, _, files in os.walk(self.stack_files_path):
+            for stack_file in files:
+                if stack_file.endswith(self.STACK_EXT):
+                    stack_file = stack_file[:-len(self.STACK_EXT)]
+                self.stack_files_path_done.add(stack_file)
 
     # Para cada pareja de ficheros, se cargan los ficheros y se multiplican las matrices de datos que contienen, sólo en los días comunes
     # Indices i,j: se refieren a ficheros de datos file_i, file_j que contiene las matrices que se multiplicarán.
@@ -675,6 +678,34 @@ class noisestack:
                 obsfiles.append(os.path.join(top_dir, file))
         obsfiles.sort()
         return obsfiles
+
+    MAIN_COMPONENTS = ("ZZ", "RR", "TT")
+
+    @staticmethod
+    def _component_from_name(fname):
+        """'XT.STA1_STA2.ZZ.h5' / 'XT.STA1_STA2.ZZ_daily' -> 'ZZ'"""
+        base = fname[:-len(noisestack.STACK_EXT)] if fname.endswith(noisestack.STACK_EXT) else fname
+        if base.endswith("_daily"):
+            base = base[:-len("_daily")]
+        return base.rsplit(".", 1)[-1] if "." in base else None
+
+    def organize_outputs(self):
+        """Move the stack files into ZZ/, RR/, TT/ and others/ sub-folders."""
+        for folder in (self.stack_files_path, self.stack_daily_files_path,
+                       self.stack_rotated_files_path):
+            if not os.path.isdir(folder):
+                continue
+            for fname in os.listdir(folder):          # top level only: already sorted files stay put
+                src = os.path.join(folder, fname)
+                if not os.path.isfile(src):
+                    continue
+                comp = self._component_from_name(fname)
+                if not comp:
+                    continue
+                dest = os.path.join(folder, comp if comp in self.MAIN_COMPONENTS else "others")
+                os.makedirs(dest, exist_ok=True)
+                os.replace(src, os.path.join(dest, fname))  # overwrite on re-runs
+        print("Outputs organised into component sub-folders")
 
     def check_header(self, list_files):
         list_files_new = []
