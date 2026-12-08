@@ -422,7 +422,8 @@ def plot_seismo_backend_1(self, plot_stations, plot_components, comp_order, cros
 			print("Channel bacckend is not plotted")
 	extra_artists = []
 	if xlabel:
-		extra_artists.append(f.text(0.5, 0.04+0.002*len(plot_stations), xlabel, ha='center', va='center'))
+		# under the ticks of the bottom middle panel (a fixed figure fraction overlapped them for few stations)
+		extra_artists.append(ax[-1, len(comps) // 2].set_xlabel(xlabel))
 	if ylabel:
 		extra_artists.append(f.text(0.04*(len(comps)-1)-0.02, 0.5, ylabel, ha='center', va='center', rotation='vertical'))
 	return plot_stations, comps, f, ax, extra_artists

@@ -38,6 +38,7 @@ class plot:
 	from surfquakecore.moment_tensor.sq_isola_tools.bayes_isola._plot_solution_maps import plot_maps, plot_slices, plot_maps_sum, plot_map_backend, plot_3D
 	from surfquakecore.moment_tensor.sq_isola_tools.bayes_isola._plot_data import plot_seismo, plot_covariance_function, plot_noise, plot_spectra, plot_seismo_backend_1, plot_seismo_backend_2
 	from surfquakecore.moment_tensor.sq_isola_tools.bayes_isola._html import html_log
+	from surfquakecore.moment_tensor.sq_isola_tools.bayes_isola._report_pdf import report_pdf
 
 	def __init__(self, solution, working_directory, from_axistra=True, maps=True, slices=True, maps_sum=True, MT=True, uncertainty=400, seismo=False,
 				 seismo_sharey=True, seismo_cova=True, noise=True, spectra=True, stations=True, covariance_matrix=True,
@@ -55,7 +56,7 @@ class plot:
 		self.movie_writer = 'mencoder' # None for default
 		self.plots = {'MT': None, 'uncertainty':None, 'stations':None, 'seismo':None, 'seismo_cova':None,
 					  'seismo_sharey':None, 'spectra':None, 'noise':None, 'covariance_function':None,
-					  'covariance_matrix':None, 'maps':None, 'slices':None, 'maps_sum':None}
+					  'covariance_matrix':None, 'maps':None, 'slices':None, 'maps_sum':None, 'report':None}
 
 		import matplotlib.pyplot as plt
 

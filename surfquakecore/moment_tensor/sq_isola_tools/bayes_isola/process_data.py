@@ -622,8 +622,11 @@ class process_data:
 			else:
 				for i in range(len(grid)):
 					gp = grid[i]
-					Axitra_wrapper(i, model, gp['x'], gp['y'], gp['z'], self.npts_exp, self.elemse_start_origin,
-								   self.working_directory, logfile)
+					ok = Axitra_wrapper(i, model, gp['x'], gp['y'], gp['z'], self.npts_exp, self.elemse_start_origin,
+										self.working_directory, logfile)
+					if not ok:  # as in the parallel branch: a skipped point is left out of the inversion
+						gp['err'] = 1
+						gp['VR'] = -10
 
 	def verify_Greens_parameters(self):
 		"""

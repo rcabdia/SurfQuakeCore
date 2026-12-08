@@ -342,6 +342,10 @@ class BayesianIsolaCore:
                         plot_mti.html_log(h1='surfQuake MTI')
                     except:
                         print("Coudn't complete plotting")
+                    try:
+                        plot_mti.report_pdf()
+                    except Exception as error:
+                        print(f"Coudn't write the PDF report: {type(error).__name__}: {error}")
 
                 del inputs
                 del grid

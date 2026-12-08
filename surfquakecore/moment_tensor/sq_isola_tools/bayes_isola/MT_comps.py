@@ -60,6 +60,9 @@ def decompose(mt):
 		[mt[3], mt[1], mt[5]],
 		[mt[4], mt[5], mt[2]]])
 	m,v = np.linalg.eig(M)
+	# M is symmetric, so its eigen-system is real; recent NumPy (>= 2.x) returns complex arrays anyway, which
+	# np.arctan2 in angles() rejects. .real is a no-op with older NumPy.
+	m, v = m.real, v.real
 	idx = m.argsort()[::-1]   
 	m = m[idx]
 	v = v[:,idx]
