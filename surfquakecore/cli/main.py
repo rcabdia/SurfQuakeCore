@@ -1586,7 +1586,7 @@ def _mti():
         use_precalculated_Green=parsed_args.use_pre_green)
 
     print("Starting Bayesian Inversion")
-    bic.run_inversion(mti_config=make_abs(parsed_args.config_files_path))
+    bic.run_inversion(mti_config=make_abs(parsed_args.config_folder))
 
     print("Writing Summary")
     wm = WriteMTI(make_abs(parsed_args.output_dir_path))

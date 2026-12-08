@@ -109,18 +109,27 @@ def _station_map(self, basemap, network, location, channelcode, fontsize, fig=No
 		ax.text(lon, lat, label, ha='center', va='top', fontsize=fs, transform=text_transform, zorder=10,
 				clip_on=True, bbox=dict(facecolor='sandybrown', alpha=0.5, boxstyle='round', linewidth=0))
 
-	# epicentre and centroid (beachball of the solution)
+	# epicentre, and the beachball of the solution set aside in free space with an arrow to the epicentre
 	ax.scatter(ev_lon, ev_lat, s=120, marker='*', color='yellow', edgecolors='black', linewidths=0.8,
-			   transform=geo, zorder=11)
+			   transform=geo, zorder=13)
 	handles = [Line2D([], [], marker='*', color='yellow', markeredgecolor='black', markersize=10,
 					  linestyle='None', label='epicenter')]
-	if centroid is not None and 'lat' in centroid and 'a' in centroid:
-		width = 0.045 * (extent[1] - extent[0])
-		ball = beach(a2mt(centroid['a'], system='USE'), xy=(centroid['lon'], centroid['lat']), width=width,
-					 linewidth=0.8, facecolor='#1f4e9c', edgecolor='black', alpha=0.75, zorder=12)
+	if centroid is not None and 'a' in centroid:
+		width = 0.07 * (extent[1] - extent[0])
+		stations_xy = [(float(s['lon']), float(s['lat'])) for s in self.inp.stations]
+		bx, by = _beachball_position((ev_lon, ev_lat), stations_xy, extent, width)
+		ball = beach(a2mt(centroid['a'], system='USE'), xy=(bx, by), width=width,
+					 linewidth=0.8, facecolor='#1f4e9c', edgecolor='black', alpha=0.85, zorder=12)
 		ax.add_collection(ball)
-		handles.append(Line2D([], [], marker='o', color='#1f4e9c', alpha=0.75, markeredgecolor='black', markersize=10,
-							  linestyle='None', label='centroid (MT solution)'))
+		# arrow from the edge of the ball to the epicentre (shrinkB keeps the head clear of the star)
+		dx, dy = ev_lon - bx, ev_lat - by
+		norm = float(np.hypot(dx, dy)) or 1.0
+		start = (bx + dx / norm * width / 2, by + dy / norm * width / 2)
+		ax.annotate('', xy=(ev_lon, ev_lat), xytext=start, xycoords='data', textcoords='data', zorder=12,
+					arrowprops=dict(arrowstyle='-|>', color='black', linewidth=1.0, shrinkA=0, shrinkB=6,
+									mutation_scale=10))
+		handles.append(Line2D([], [], marker='o', color='#1f4e9c', alpha=0.85, markeredgecolor='black', markersize=10,
+							  linestyle='None', label='MT solution'))
 	handles += [Line2D([], [], marker='^', color=styles[k][0], markeredgecolor='black', markersize=10,
 					   linestyle='None', label=styles[k][1]) for k in ('all', 'some', 'none') if k in present]
 	ax.legend(handles=handles, loc='upper center', bbox_to_anchor=(0.5, -0.06), ncol=len(handles),
@@ -129,6 +138,30 @@ def _station_map(self, basemap, network, location, channelcode, fontsize, fig=No
 		ax.set_title('Stations used in the inversion', fontsize=fs + 3, pad=20)
 	sm.fig.basemap_used = used_basemap
 	return sm.fig
+
+def _beachball_position(epicenter, stations, extent, width, n_angles=24):
+	"""
+	Centre for the beachball near the epicentre (map coordinates): the candidate inside the map that stays
+	farthest from the epicentre, the stations and their labels (drawn below each station), preferring short arrows.
+	"""
+	ex, ey = epicenter
+	span = max(extent[1] - extent[0], extent[3] - extent[2])
+	label_drop = 0.035 * span  # station labels hang below the triangles
+	obstacles = np.array([epicenter] + list(stations) + [(x, y - label_drop) for x, y in stations], float)
+	r = width / 2
+	best, best_score = (ex, ey + 3 * r), -np.inf
+	for distance in (2.6 * r, 3.6 * r, 5.0 * r):
+		for angle in np.linspace(0, 2 * np.pi, n_angles, endpoint=False):
+			x, y = ex + distance * np.cos(angle), ey + distance * np.sin(angle)
+			if not (extent[0] + 1.1 * r < x < extent[1] - 1.1 * r and extent[2] + 1.1 * r < y < extent[3] - 1.1 * r):
+				continue
+			clearance = np.min(np.hypot(obstacles[:, 0] - x, obstacles[:, 1] - y))
+			clearance = min(clearance, np.hypot(ex - x, ey - y))
+			score = min(clearance, 2.5 * width) - 0.15 * distance  # enough room counts, then shorter arrows win
+			if score > best_score:
+				best, best_score = (x, y), score
+	return best
+
 
 def plot_covariance_matrix(self, outfile='$outdir/covariance_matrix.png', normalize=False, cholesky=False, fontsize=60, colorbar=False):
 	"""
