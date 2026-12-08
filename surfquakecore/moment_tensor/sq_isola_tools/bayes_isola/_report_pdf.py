@@ -37,30 +37,35 @@ _MARGIN = 0.05  # figure fraction, left / right
 _WAVE_PAGE_STATIONS = 10  # stations per waveform page after the first one
 
 
-def report_pdf(self, outfile='$outdir/report.pdf', basemap='gebco', network=True):
+def report_pdf(self, outfile='$outdir/report_$id.pdf', basemap='gebco', network=True, event_id=None):
 	"""
 	Write a PDF report of the inversion: summary of the results and beachball, station map and waveform fit.
 
-	:param outfile: path of the PDF file
+	:param outfile: path of the PDF file; ``$outdir`` is the output folder of the event and ``$id`` its event id
 	:type outfile: string, optional
 	:param basemap: ``'gebco'`` (default) or ``'simple'``; if GEBCO fails, the report is written again with
 		the simple basemap
 	:type basemap: string, optional
 	:param network: include the network code in the station labels of the map
 	:type network: bool, optional
+	:param event_id: event id in the file name and the header; default: the origin time as dd_mm_YYYY_HHMMSS,
+		the same id that names the event's output folder
+	:type event_id: string, optional
 	:return: path of the PDF file
 	"""
-	outfile = outfile.replace('$outdir', self.outdir)
+	if event_id is None:
+		event_id = self.inp.event['t'].strftime('%d_%m_%Y_%H%M%S')
+	outfile = outfile.replace('$outdir', self.outdir).replace('$id', event_id)
 	with plt.rc_context({'font.size': 9}):
 		try:
-			_write_report(self, outfile, basemap, network)
+			_write_report(self, outfile, basemap, network, event_id)
 		except Exception as error:
 			if basemap != 'gebco':
 				raise
 			print(f"GEBCO failed while writing the PDF report ({type(error).__name__}: {error}); "
 				  f"simple basemap instead")
 			plt.close('all')
-			_write_report(self, outfile, 'simple', network)
+			_write_report(self, outfile, 'simple', network, event_id)
 	self.plots['report'] = outfile
 	return outfile
 
@@ -68,7 +73,7 @@ def report_pdf(self, outfile='$outdir/report.pdf', basemap='gebco', network=True
 # ---------------------------------------------------------------------------
 # pages
 # ---------------------------------------------------------------------------
-def _write_report(self, outfile, basemap, network):
+def _write_report(self, outfile, basemap, network, event_id):
 	from surfquakecore.moment_tensor.sq_isola_tools.bayes_isola._plot import _station_map
 
 	C = self.MT._centroid
@@ -77,7 +82,7 @@ def _write_report(self, outfile, basemap, network):
 
 	with tempfile.TemporaryDirectory() as tmp, PdfPages(outfile) as pdf:
 		fig = plt.figure(figsize=A4)
-		_header(self, fig, C, decomp)
+		_header(self, fig, C, decomp, event_id)
 		_summary(self, fig, C, decomp, rect=[_MARGIN, 0.665, 0.64, 0.255])
 		_beachball(fig, C, decomp, rect=[0.70, 0.675, 0.25, 0.235])
 		_station_map(self, basemap, network, False, False, 7, fig=fig, rect=[_MARGIN + 0.04, 0.37, 0.82, 0.265],
@@ -98,19 +103,22 @@ def _write_report(self, outfile, basemap, network):
 			chunk = rest[i:i + _WAVE_PAGE_STATIONS]
 			fig = plt.figure(figsize=A4)
 			fig.text(_MARGIN, 0.965, f'Waveform fit (continued, {page + 2})', fontsize=11, fontweight='bold')
+			fig.text(1 - _MARGIN, 0.965, f'Event ID {event_id}', fontsize=9, color='0.35', ha='right')
 			_show_image(fig, _render_waveforms(self, chunk, tmp), [_MARGIN, 0.03, 1 - 2 * _MARGIN, 0.92])
 			pdf.savefig(fig)
 			plt.close(fig)
 
 		info = pdf.infodict()
-		info['Title'] = 'surfQuake moment tensor inversion'
+		info['Title'] = f'surfQuake moment tensor inversion, event {event_id}'
+		info['Subject'] = event_id
 		info['Creator'] = 'surfQuake'
 
 
-def _header(self, fig, C, decomp):
+def _header(self, fig, C, decomp, event_id):
 	ev = self.inp.event
 	t = (ev['t'] + C['shift']).strftime('%Y-%m-%d %H:%M:%S')
 	fig.text(_MARGIN, 0.965, 'surfQuake · Moment tensor inversion', fontsize=15, fontweight='bold')
+	fig.text(1 - _MARGIN, 0.965, f'Event ID {event_id}', fontsize=10, color='0.25', ha='right', fontweight='bold')
 	fig.text(_MARGIN, 0.943, f"{t} UTC    Mw {decomp['Mw']:.1f}    "
 							 f"{abs(C['lat']):.3f}°{'N' if C['lat'] >= 0 else 'S'}  "
 							 f"{abs(C['lon']):.3f}°{'E' if C['lon'] >= 0 else 'W'}    depth {C['z'] / 1e3:.1f} km",

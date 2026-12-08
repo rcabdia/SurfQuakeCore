@@ -343,7 +343,7 @@ class BayesianIsolaCore:
                     except:
                         print("Coudn't complete plotting")
                     try:
-                        plot_mti.report_pdf()
+                        plot_mti.report_pdf(event_id=out_dir_key)
                     except Exception as error:
                         print(f"Coudn't write the PDF report: {type(error).__name__}: {error}")
 
