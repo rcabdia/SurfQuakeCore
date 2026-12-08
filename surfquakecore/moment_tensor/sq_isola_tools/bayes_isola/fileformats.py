@@ -118,6 +118,19 @@ def read_elemse(nr, npts, filename, stations, invert_displacement=False):
 	del ff
 	return elemse_all
 
+def _attach_response(st, inventory):
+	"""
+	Set ``tr.stats.response`` from an inventory for every trace in ``st``.
+
+	Replacement for ``Stream.attach_response()``, deprecated since ObsPy 1.5.0.
+	Like the original, traces without matching metadata are left untouched.
+	"""
+	for tr in st:
+		try:
+			tr.stats.response = inventory.get_response(tr.id, tr.stats.starttime)
+		except Exception:
+			pass
+
 def attach_xml_paz(st, paz_file=None, inventory=None):
 	"""
 	Attaches an XML response file to a stream.
@@ -130,10 +143,9 @@ def attach_xml_paz(st, paz_file=None, inventory=None):
 	:type inventory: :class:`~obspy.core.inventory.inventory.Inventory`, optional
 	"""
 	if paz_file:
-		inv = read_inventory(paz_file)
-		st.attach_response(inv)
+		_attach_response(st, read_inventory(paz_file))
 	elif inventory:
-		st.attach_response(inventory)		
+		_attach_response(st, inventory)
 	for tr in st:
 		tr.stats.paz = tr.stats.response.get_paz()
 		tr.stats.paz.gain = tr.stats.paz.normalization_factor # VERIFY

@@ -349,7 +349,7 @@ class PPSDSurf:
                     # or [remaining_files, ppsd]
                     if value and isinstance(value[0], list):
                         file_list = value[0]
-                        ppsd = value[1]
+                        ppsd = self.upgrade_ppsd(value[1])
                     else:
                         file_list = value
 
@@ -400,9 +400,34 @@ class PPSDSurf:
             pickle.dump(ppsds_dictionary, f)
 
     @staticmethod
-    def load_PPSDs(dir_path, name):
+    def upgrade_ppsd(ppsd):
+        """
+        Make a PPSD pickled with ObsPy < 1.5 usable for adding data under ObsPy >= 1.5.
+
+        ObsPy 1.5 preloads instrument responses into ``PPSD.responses`` at
+        construction time. Objects unpickled from an older database lack that
+        attribute, so ``PPSD.add()`` silently skips every new segment. Rebuild it
+        from the metadata stored in the object. No-op for current objects.
+        """
+        if (ppsd is not None and not hasattr(ppsd, "responses")
+                and hasattr(ppsd, "_preload_responses")):
+            metadata = getattr(ppsd, "metadata", None)
+            ppsd.responses = ppsd._preload_responses() if metadata is not None else None
+        return ppsd
+
+    @classmethod
+    def _upgrade_db(cls, node):
+        if isinstance(node, dict):
+            for v in node.values():
+                cls._upgrade_db(v)
+        elif isinstance(node, list) and len(node) == 2 and isinstance(node[0], list):
+            node[1] = cls.upgrade_ppsd(node[1])
+        return node
+
+    @classmethod
+    def load_PPSDs(cls, dir_path, name):
         with open(os.path.join(dir_path, name), "rb") as f:
-            return pickle.load(f)
+            return cls._upgrade_db(pickle.load(f))
 
     @staticmethod
     def size_db(data_base):

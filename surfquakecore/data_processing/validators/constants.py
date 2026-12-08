@@ -20,7 +20,7 @@ ROTATE_METHODS = ['GAC', "FREE"]
 ROTATE_TYPES = ['->ZNE', 'NE->RT', 'RT->NE', 'ZNE->LQT', 'LQT->ZNE']
 
 TAPER_METHODS = ['cosine', 'barthann', 'bartlett', 'blackman', 'blackmanharris', 'bohman', 'boxcar', 'chebwin',
-                 'flattop', 'gaussian', 'general_gaussian', 'hamming', 'hann', 'kaiser', 'nuttall', 'parzen', 'slepian',
+                 'flattop', 'gaussian', 'general_gaussian', 'hamming', 'hann', 'kaiser', 'nuttall', 'parzen',
                  'triang']
 
 SPECTRUM_METHODS = ["fft", "multitaper", "burg", "yule", "covar", "modcovar", "minvar", "music", "ev"]

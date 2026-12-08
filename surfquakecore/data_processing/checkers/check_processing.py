@@ -12,7 +12,7 @@ ANALYSIS_KEYS = ['rmean', 'taper', 'normalize', 'differentiate', 'integrate', 'f
 RMEAN_METHODS = ['simple', 'linear', 'constant', 'demean', 'polynomial', 'spline']
 
 TAPER_METHODS = ['cosine', 'barthann', 'bartlett', 'blackman', 'blackmanharris', 'bohman', 'boxcar', 'chebwin',
-                 'flattop', 'gaussian', 'general_gaussian', 'hamming', 'hann', 'kaiser', 'nuttall', 'parzen', 'slepian',
+                 'flattop', 'gaussian', 'general_gaussian', 'hamming', 'hann', 'kaiser', 'nuttall', 'parzen',
                  'triang']
 
 WAVELET_METHODS = ['db2', 'db4', 'db6', 'db8', 'db10', 'db12', 'db14', 'db16', 'db18', 'db20', 'sym2', 'sym4', 'sym6',
@@ -104,7 +104,7 @@ def check_taper(config):
                              f"Method not supported.\n"
                              f"Supported methods: 'cosine', 'barthann', 'bartlett', 'blackman', 'blackmanharris', "
                              f"'bohman', 'boxcar', 'chebwin', 'flattop', 'gaussian', 'general_gaussian', 'hamming', "
-                             f"'hann', 'kaiser', 'nuttall', 'parzen', 'slepian', 'triang'")
+                             f"'hann', 'kaiser', 'nuttall', 'parzen', 'triang'")
     else:
         raise ValueError(f"TAPER: config {config} is not valid. It must be a valid .yaml file for "
                          f"AnalysisConfig.\n"
