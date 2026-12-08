@@ -389,13 +389,15 @@ class SeismicUtils:
                 m[k, i] = 1
                 m[k, j] = -1
 
+                # full correlation: maxlag = shortest length - 1 (a larger value returned a
+                # single sample, so every delay came out as 0)
                 cc = SeismicUtils.correlate_maxlag(st[i], st[j],
-                    maxlag=max(len(st[i].data), len(st[j].data)))
+                    maxlag=min(len(st[i].data), len(st[j].data)) - 1)
 
                 max_val = max(np.max(cc), -np.min(cc))
                 max_idx = np.argmax(cc) if np.max(cc) >= -np.min(cc) else np.argmin(cc)
 
-                lag_time = (max_idx - 0.5 * len(cc)) / fs
+                lag_time = (max_idx - (len(cc) - 1) / 2) / fs  # zero lag is the centre sample
                 ccs[k] = lag_time
                 k += 1
 

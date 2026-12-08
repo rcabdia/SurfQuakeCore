@@ -1010,7 +1010,7 @@ class PlotProj:
             return None
         return traces[i:i + traces_per_fig]
 
-    def _refresh_from_prompt(self):
+    def _refresh_from_prompt(self, force=False):
         """
         Redraw the plot while the command prompt goes on (window stays locked).
         Used between prompt commands and between the commands of a macro.
@@ -1021,7 +1021,7 @@ class PlotProj:
         Returns True if the plot was redrawn.
         """
         self._unlock_window(keep_prompt_open=True)
-        if not self.show_mode:
+        if not self.show_mode and not force:
             self._redraw_pending = True
             if self.plot_config.get("plot_type", "standard") == "standard" and self.trace_list:
                 page = self._page_traces(self.current_page)
@@ -1703,14 +1703,20 @@ class PlotProj:
         trace_id_to_ax = {
             tr.id: ax for tr, ax in zip(self.displayed_traces, self.axs)
         }
+        spans = {tr.id: (tr.stats.starttime, tr.stats.endtime) for tr in self.displayed_traces}
 
         # Redraw picks for visible traces
         for trace_id, pick_list in self.picks.items():
             ax = trace_id_to_ax.get(trace_id)
             if ax is None:
                 continue  # Not shown in current figure
+            t1, t2 = spans[trace_id]
             for pick in pick_list:
                 pt = pick[0]
+                # picks keep their absolute time: after synch / shift they may fall far
+                # outside the trace, and drawing them there breaks the figure
+                if not (t1 <= UTCDateTime(pt) <= t2):
+                    continue
                 self._draw_pick_lines(trace_id, ax, pt)
 
         self._draw_events()

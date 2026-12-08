@@ -82,6 +82,15 @@ class PlotCommandPrompt:
             "info": self.plot_command_prompt,
             "runpy": self._cmd_post_script,
             "macro": self._cmd_macro,
+            "pause": self._cmd_pause,
+            "denoise": self._cmd_denoise,
+            "denoise_dwt": self._cmd_denoise,
+            "diff": self._cmd_diff,
+            "differentiate": self._cmd_diff,
+            "int": self._cmd_int,
+            "integrate": self._cmd_int,
+            "remove_response": self._cmd_remove_response,
+            "synch": self._cmd_synch,
             "show_mode": self._cmd_show_mode,
             "batch": self._cmd_macro,
             "help": self._cmd_help,
@@ -226,6 +235,269 @@ class PlotCommandPrompt:
             if comments:
                 line = line.split("#", 1)[0]
             return line.split()
+
+    # ==================================================================
+    #  PIPELINE STEPS IN THE PROMPT (same code and parameters as the
+    #  processing config): denoise, diff, int, remove_response, synch
+    # ==================================================================
+    @staticmethod
+    def _options(args, spec, usage):
+        """
+        Parse '--key value' options. spec: {key: (type, default)}. A value may be
+        given as 'a,b,c' or as several tokens (for lists). Returns dict or None.
+        """
+        values = {k: d for k, (_, d) in spec.items()}
+        i = 1
+        while i < len(args):
+            opt = args[i]
+            if not opt.startswith("--") or opt[2:] not in spec:
+                print(f"[ERROR] Unknown option '{opt}'. {usage}")
+                return None
+            key = opt[2:]
+            conv = spec[key][0]
+            vals = []
+            i += 1
+            while i < len(args) and not args[i].startswith("--"):
+                vals += [v for v in args[i].split(",") if v]
+                i += 1
+            if not vals:
+                print(f"[ERROR] Missing value for --{key}. {usage}")
+                return None
+            try:
+                values[key] = [conv(v) for v in vals] if conv is list else conv(vals[0]) \
+                    if len(vals) == 1 else [conv(v) for v in vals]
+            except ValueError:
+                print(f"[ERROR] Invalid value for --{key}: {' '.join(vals)}. {usage}")
+                return None
+        return values
+
+    def _apply_trace_step(self, step, label):
+        """Run one pipeline trace step (seismogram_analysis) on every loaded trace."""
+        from surfquakecore.data_processing.seismogram_analysis import SeismogramData
+
+        traces = getattr(self.plot_proj, "trace_list", [])
+        if not traces:
+            print("[WARN] No traces to process.")
+            return
+        inventory = getattr(self.plot_proj, "inventory", None)
+        new, done = [], 0
+        for tr in traces:
+            try:
+                out = SeismogramData.run_analysis(tr.copy(), [step], inventory=inventory)
+            except Exception as e:
+                print(f"[ERROR] {tr.id}: {e}")
+                out = None
+            if out is None or out.stats.npts == 0:
+                print(f"[ERROR] {label} failed for {tr.id}: trace left unchanged.")
+                new.append(tr)
+            else:
+                new.append(out)
+                done += 1
+        print(f"[INFO] {label} applied to {done}/{len(traces)} traces.")
+        if done == 0:
+            return
+        self.plot_proj.trace_list = new
+        self.plot_proj.clear_plot()
+        self.prompt_active = False
+        self._exit_code = "replot"
+
+    def _cmd_denoise(self, args):
+        """
+        Wavelet (DWT) denoising: soft-threshold of the detail coefficients of
+        every level (same as the processing step wavelet_denoise).
+
+        Usage:
+            denoise [--wavelet <name>] [--threshold <t>]
+                --wavelet    db2..db20, sym2..sym8, coif..., default sym4
+                --threshold  relative to the largest coefficient of each level, default 0.04
+        Example:
+            >> denoise
+            >> denoise --wavelet db6 --threshold 0.1
+        """
+        from surfquakecore.data_processing.validators.constants import WAVELET_METHODS
+
+        usage = "Usage: denoise [--wavelet <name>] [--threshold <t>]"
+        o = self._options(args, {"wavelet": (str, "sym4"), "threshold": (float, 0.04)}, usage)
+        if o is None:
+            return
+        if o["wavelet"] not in WAVELET_METHODS:
+            print(f"[ERROR] Wavelet '{o['wavelet']}' not supported. Use one of: {', '.join(WAVELET_METHODS)}")
+            return
+        if not 0 < o["threshold"] < 1:
+            print("[ERROR] --threshold must be between 0 and 1.")
+            return
+        self._apply_trace_step({"name": "wavelet_denoise", "dwt": o["wavelet"], "threshold": o["threshold"]},
+                               f"denoise ({o['wavelet']}, threshold {o['threshold']:g})")
+
+    def _cmd_diff(self, args):
+        """
+        Differentiate the traces (e.g. displacement -> velocity).
+
+        Usage:
+            diff [--method gradient|spectral]     (default gradient)
+        Example:
+            >> diff
+            >> diff --method spectral
+        """
+        usage = "Usage: diff [--method gradient|spectral]"
+        o = self._options(args, {"method": (str, "gradient")}, usage)
+        if o is None:
+            return
+        if o["method"] not in ("gradient", "spectral"):
+            print(f"[ERROR] {usage}")
+            return
+        self._apply_trace_step({"name": "differentiate", "method": o["method"]}, f"diff ({o['method']})")
+
+    def _cmd_int(self, args):
+        """
+        Integrate the traces (e.g. velocity -> displacement).
+
+        Usage:
+            int [--method cumtrapz|spline|spectral]     (default cumtrapz)
+        Example:
+            >> int
+            >> int --method spectral
+        """
+        from surfquakecore.data_processing.validators.constants import INTEGRATE_METHODS
+
+        usage = f"Usage: int [--method {'|'.join(INTEGRATE_METHODS)}]"
+        o = self._options(args, {"method": (str, "cumtrapz")}, usage)
+        if o is None:
+            return
+        if o["method"] not in INTEGRATE_METHODS:
+            print(f"[ERROR] {usage}")
+            return
+        self._apply_trace_step({"name": "integrate", "method": o["method"]}, f"int ({o['method']})")
+
+    def _cmd_remove_response(self, args):
+        """
+        Remove the instrument response with the loaded inventory (-i), or
+        simulate a Wood-Anderson seismograph.
+
+        Usage:
+            remove_response [--units DISP|VEL|ACC|WA] [--pre_filt f1 f2 f3 f4] [--water_level <dB>]
+                --units        default VEL (WA = Wood Anderson)
+                --pre_filt     4 corner frequencies in Hz (a,b,c,d), default none
+                --water_level  default 60
+        Example:
+            >> remove_response --units DISP --pre_filt 0.05 0.1 20 25
+        """
+        usage = "Usage: remove_response [--units DISP|VEL|ACC|WA] [--pre_filt f1 f2 f3 f4] [--water_level <dB>]"
+        if getattr(self.plot_proj, "inventory", None) is None:
+            print("[ERROR] No inventory loaded: start the plot with the metadata (-i / --inventory).")
+            return
+        o = self._options(args, {"units": (str, "VEL"), "pre_filt": (float, None),
+                                 "water_level": (float, 60.0)}, usage)
+        if o is None:
+            return
+        units = o["units"].upper()
+        units = {"WA": "Wood Anderson", "WOOD_ANDERSON": "Wood Anderson"}.get(units, units)
+        if units not in ("DISP", "VEL", "ACC", "Wood Anderson"):
+            print(f"[ERROR] {usage}")
+            return
+        pre_filt = o["pre_filt"]
+        if pre_filt is not None:
+            if not isinstance(pre_filt, list) or len(pre_filt) != 4 or sorted(pre_filt) != pre_filt:
+                print("[ERROR] --pre_filt needs 4 increasing frequencies, e.g. 0.05 0.1 20 25")
+                return
+        self._apply_trace_step({"name": "remove_response", "units": units, "pre_filt": pre_filt,
+                                "water_level": o["water_level"]},
+                               f"remove_response ({units})")
+
+    def _cmd_synch(self, args):
+        """
+        Synchronise the traces (same as the processing step synch).
+
+        Usage:
+            synch [mccc|starttime]     (default mccc)
+                mccc       multichannel cross-correlation: aligns the waveforms
+                           (no picks needed; same sampling rate required)
+                starttime  every trace starts at the same reference time
+        Picks keep their absolute times (the pick file stays valid); they are not
+        drawn on traces moved away from them. 'b2f' undoes it.
+        Example:
+            >> cut
+            >> synch
+        """
+        from obspy import Stream
+        from surfquakecore.data_processing.seismogram_analysis import StreamProcessing
+
+        usage = "Usage: synch [mccc|starttime]"
+        if len(args) > 2:
+            print(f"[ERROR] {usage}")
+            return
+        method = {"mccc": "MCCC", "starttime": "starttime"}.get(args[1].lower() if len(args) > 1 else "mccc")
+        if method is None:
+            print(f"[ERROR] {usage}")
+            return
+        traces = getattr(self.plot_proj, "trace_list", [])
+        if len(traces) < 2:
+            print("[WARN] synch needs at least two traces.")
+            return
+        if method == "MCCC" and len({round(tr.stats.sampling_rate, 6) for tr in traces}) > 1:
+            print("[ERROR] MCCC needs the same sampling rate in every trace (use resampled data).")
+            return
+        try:
+            sp = StreamProcessing(Stream([tr.copy() for tr in traces]), [{"name": "synch", "method": method}],
+                                  getattr(self.plot_proj, "inventory", None))
+            out = sp.run_stream_processing()
+        except Exception as e:
+            print(f"[ERROR] synch failed: {e}")
+            return
+        if out is None or len(out) == 0:
+            print("[ERROR] synch returned no traces.")
+            return
+        print(f"[INFO] synch ({method}) applied to {len(out)} traces.")
+        self.plot_proj.trace_list = list(out)
+        self.plot_proj.clear_plot()
+        self.prompt_active = False
+        self._exit_code = "replot"
+
+    def _cmd_pause(self, args):
+        """
+        Pause, e.g. inside a macro to watch every step. The plot is redrawn
+        first if the traces changed (also when show_mode is off).
+
+        Usage:
+            pause            wait until Enter is pressed
+            pause <seconds>  wait that many seconds
+        Example (macro file):
+            filter bandpass 1 10
+            pause 2
+            denoise
+            pause
+        """
+        import time
+        import matplotlib.pyplot as plt
+
+        seconds = None
+        if len(args) > 1:
+            try:
+                seconds = float(args[1])
+            except ValueError:
+                print("[ERROR] Usage: pause [seconds]")
+                return
+            if seconds < 0:
+                print("[ERROR] Seconds must be >= 0.")
+                return
+        proj = self.plot_proj
+        if getattr(proj, "_redraw_pending", False):  # show the current traces first
+            proj._redraw_pending = False
+            refresh = getattr(proj, "_refresh_from_prompt", None)
+            if refresh is not None:
+                refresh(force=True)
+                proj._redraw_pending = False
+        if seconds is None:
+            try:
+                input("[PAUSE] Press Enter to continue...")
+            except EOFError:
+                pass
+            return
+        print(f"[PAUSE] {seconds:g} s")
+        if getattr(proj, "fig", None) is not None and plt.fignum_exists(proj.fig.number):
+            plt.pause(seconds)  # keeps the plot window alive while waiting
+        else:
+            time.sleep(seconds)
 
     def _cmd_show_mode(self, args):
         """
@@ -3004,6 +3276,10 @@ class PlotCommandPrompt:
                 ("rmean", "Remove mean on traces"),
                 ("taper", "Apply taper window on traces"),
                 ("normalize / norm", "Normalize traces (each by its own max, or by the global max)"),
+                ("denoise", "Wavelet (DWT) denoising"),
+                ("diff / int", "Differentiate / integrate the traces"),
+                ("remove_response", "Remove the instrument response (needs inventory)"),
+                ("synch", "Synchronise the traces (MCCC or common start time)"),
                 ("flip [idx]", "Flip the polarity of traces (all, or one/several by index)"),
                 ("remove_spikes", "Remove spikes with the Hampel filter (median/MAD)"),
                 ("wiener", "Prediction-error (Wiener) filter designed on the selected window"),
@@ -3048,6 +3324,7 @@ class PlotCommandPrompt:
                 ("runpy", "Run your own script"),
                 ("macro / batch", "Run the commands of a text file, one per line"),
                 ("show_mode on|off", "Redraw the plot after each command (on, default) or not"),
+                ("pause [seconds]", "Pause (Enter or N seconds), e.g. between macro steps"),
             ],
         }
 
@@ -3088,6 +3365,80 @@ class PlotCommandPrompt:
 
         # Detailed help content per command
         detailed_help = {
+            "denoise": """
+        denoise [--wavelet <name>] [--threshold <t>]
+            Wavelet (DWT) denoising, as the processing step wavelet_denoise:
+            soft-threshold of the detail coefficients of every level.
+
+            Parameters:
+                --wavelet    db2..db20, sym2..sym8, coif..., default sym4
+                --threshold  relative to the largest coefficient of each level
+                             (0-1), default 0.04
+
+            Examples:
+                >> denoise
+                >> denoise --wavelet db6 --threshold 0.1
+        """,
+            "diff": """
+        diff [--method gradient|spectral]
+            Differentiate the traces (displacement -> velocity -> acceleration).
+            Default method: gradient.
+
+            Example:
+                >> diff --method spectral
+        """,
+            "int": """
+        int [--method cumtrapz|spline|spectral]
+            Integrate the traces (acceleration -> velocity -> displacement).
+            Default method: cumtrapz. Consider 'rmean' and 'taper' before.
+
+            Example:
+                >> int --method spectral
+        """,
+            "remove_response": """
+        remove_response [--units DISP|VEL|ACC|WA] [--pre_filt f1 f2 f3 f4] [--water_level <dB>]
+            Remove the instrument response with the inventory loaded with the
+            plot (-i), or simulate a Wood-Anderson seismograph (WA).
+
+            Parameters:
+                --units        DISP, VEL (default), ACC or WA
+                --pre_filt     4 increasing corner frequencies in Hz (default none)
+                --water_level  in dB, default 60
+
+            Example:
+                >> remove_response --units DISP --pre_filt 0.05 0.1 20 25
+        """,
+            "synch": """
+        synch [mccc|starttime]
+            Synchronise the traces (as the processing step synch).
+                mccc       (default) multichannel cross-correlation: finds the
+                           relative delays from the waveforms (no picks needed;
+                           all traces with the same sampling rate)
+                starttime  every trace starts at the same reference time
+
+            Picks keep their absolute times, so the pick file stays valid; they
+            are not drawn on traces moved away from them. 'b2f' undoes it.
+            For alignment on a phase use 'shift'.
+
+            Examples:
+                >> cut
+                >> synch
+                >> synch starttime
+        """,
+            "pause": """
+        pause [seconds]
+            Pause: without a number wait until Enter is pressed, with a number
+            wait that many seconds. If the traces changed, the plot is redrawn
+            first (also while a macro runs with show_mode off), so a macro can
+            be watched step by step.
+
+            Example (macro file):
+                filter bandpass 1 10
+                pause 2
+                denoise
+                pause
+        """,
+
             "show_mode": """
         show_mode [on|off]
             Redraw the seismograms after every command that changes the traces
@@ -3708,7 +4059,10 @@ class PlotCommandPrompt:
                 "tf": "coh",
                 "b2f": "back2future",
                 "norm": "normalize",
-                "batch": "macro"
+                "batch": "macro",
+                "denoise_dwt": "denoise",
+                "differentiate": "diff",
+                "integrate": "int"
             }
             cmd = aliases.get(cmd, cmd)
 
