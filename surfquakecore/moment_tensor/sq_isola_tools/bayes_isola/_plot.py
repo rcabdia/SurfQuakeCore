@@ -136,8 +136,52 @@ def _station_map(self, basemap, network, location, channelcode, fontsize, fig=No
 			  fontsize=fs, frameon=True, fancybox=True)
 	if title:
 		ax.set_title('Stations used in the inversion', fontsize=fs + 3, pad=20)
+	try:
+		_add_locator_globe(sm.fig, ax, extent)
+	except Exception as error:  # the globe is a nicety: never lose the map for it
+		print(f"locator globe not drawn ({type(error).__name__}: {error})")
 	sm.fig.basemap_used = used_basemap
 	return sm.fig
+
+
+def _add_locator_globe(fig, ax, extent, size_inches=1.35):
+	"""
+	Small globe centred on the map area with a red outline of the map extent. It goes just right of the map
+	(top-aligned) when the figure has room there, otherwise inside the top-right corner of the map.
+	The relief image ships with cartopy (works offline); coastlines are added only if Natural Earth is available.
+	"""
+	import cartopy.crs as ccrs
+	import cartopy.feature as cfeature
+
+	ax.apply_aspect()  # final map box after the equal-aspect adjustment
+	box = ax.get_position()
+	fw, fh = fig.get_size_inches()
+	w, h = size_inches / fw, size_inches / fh
+	gap = 0.012
+	if box.x1 + gap + w <= 0.995:
+		rect = [box.x1 + gap, box.y1 - h, w, h]  # beside the map
+	else:
+		rect = [box.x1 - w - 0.006, box.y1 - h - 0.006 * fw / fh, w, h]  # inside the top-right corner
+	lon0, lon1, lat0, lat1 = extent
+	globe = fig.add_axes(rect, projection=ccrs.Orthographic((lon0 + lon1) / 2, (lat0 + lat1) / 2))
+	globe.set_global()
+	globe.stock_img()
+	try:
+		coast = cfeature.NaturalEarthFeature('physical', 'coastline', '110m', facecolor='none', edgecolor='0.3')
+		next(iter(coast.geometries()))  # load now: a failed download must not break the save later
+		globe.add_feature(coast, linewidth=0.3)
+	except Exception:
+		pass
+	globe.gridlines(linewidth=0.2, color='white', alpha=0.5)
+	# the study area; a tiny area is still drawn as a visible square
+	cx, cy = (lon0 + lon1) / 2, (lat0 + lat1) / 2
+	half_x, half_y = max((lon1 - lon0) / 2, 2.5), max((lat1 - lat0) / 2, 2.5)
+	xs = [cx - half_x, cx + half_x, cx + half_x, cx - half_x, cx - half_x]
+	ys = [cy - half_y, cy - half_y, cy + half_y, cy + half_y, cy - half_y]
+	globe.plot(xs, ys, color='red', linewidth=1.2, transform=ccrs.Geodetic(), zorder=5)
+	globe.spines['geo'].set_linewidth(0.6)
+	globe.spines['geo'].set_edgecolor('0.3')
+	return globe
 
 def _beachball_position(epicenter, stations, extent, width, n_angles=24):
 	"""
