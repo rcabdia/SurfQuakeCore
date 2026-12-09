@@ -642,9 +642,27 @@ class Surf96Solver:
     We expose a higher level API with wave="love"/"rayleigh" and nmodes.
     """
 
-    def __init__(self, model: LayeredModel, iflsph: int = 0):
+    def __init__(self, model: LayeredModel, iflsph: int = 0, backend: str = "auto"):
+        """
+        backend : "auto"   - Numba-compiled kernel (surf96_numba) if numba is
+                             importable, else the pure-Python reference
+                  "numba"  - require the compiled kernel
+                  "python" - pure-Python reference implementation (this file)
+        """
         self.model0 = model
         self.iflsph = int(iflsph)
+        backend = str(backend).lower()
+        if backend not in ("auto", "numba", "python"):
+            raise ValueError("backend must be 'auto', 'numba' or 'python'")
+        if backend in ("auto", "numba"):
+            try:
+                from surfquakecore.surf_disp import surf96_numba  # noqa: F401
+                backend = "numba"
+            except ImportError:
+                if backend == "numba":
+                    raise
+                backend = "python"
+        self.backend = backend
 
     def _prepare_model(self, ifunc: int) -> LayeredModel:
         if self.iflsph != 1:
@@ -732,8 +750,7 @@ class Surf96Solver:
         # CPS mode tracking arrays (c and cb)
         cb = np.zeros((nmodes, nper), dtype=float)
 
-        # Per mode solve
-        state = {
+        state0 = {
             "ifunc": ifunc,
             "iflsph": self.iflsph,
             "nmodes": nmodes,
@@ -743,9 +760,28 @@ class Surf96Solver:
             "hfrac": hfrac,
             "betmn": betmn,
             "betmx": betmx,
+            "backend": self.backend,
             "last_success_index": [-1] * nmodes,
             "failed_from_index": [None] * nmodes,
         }
+        state = state0
+
+        if self.backend == "numba":
+            from surfquakecore.surf_disp.surf96_numba import dispersion_kernel
+            ph, gr, last_ok, failed = dispersion_kernel(
+                np.ascontiguousarray(periods, dtype=np.float64), nmodes, ifunc,
+                np.ascontiguousarray(model.h, dtype=np.float64),
+                np.ascontiguousarray(model.vp, dtype=np.float64),
+                np.ascontiguousarray(model.vs, dtype=np.float64),
+                np.ascontiguousarray(model.rho, dtype=np.float64),
+                float(cc), float(dc), float(onea), float(betmx),
+                bool(return_group), float(hfrac))
+            state["last_success_index"] = [int(v) for v in last_ok]
+            state["failed_from_index"] = [None if v < 0 else int(v) for v in failed]
+            return {"periods": periods, "phase": ph,
+                    "group": gr if return_group else None, "state": state}
+
+        # Per mode solve (pure-Python reference)
 
         for iq in range(nmodes):
             rf = RootFinder(dc=dc, betmx=betmx)
