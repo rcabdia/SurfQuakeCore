@@ -91,6 +91,8 @@ class PlotProj:
         self._pick_layout = None  # column layout / event separators of the imported pick file
         self._event_color_n = 0  # next event colour
         self._pick_order = {}  # pick key -> row number in the imported file (kept when writing)
+        self._hidden_events = []  # imported events outside the time window: not drawn, written back
+        self._hidden_free = []  # imported picks (no event) outside the time window: idem
         self.trace_list = list(stream)
         self.inventory = kwargs.pop("inventory", None)
         self.__selector = {}  # Use single underscore to avoid name mangling
@@ -1743,6 +1745,8 @@ class PlotProj:
         self._pick_event = {}
         self._pick_archive = []
         self._pick_order = {}
+        self._hidden_events = []
+        self._hidden_free = []
         self._remove_event_artists()
 
         self.current_pick = None
@@ -3248,7 +3252,31 @@ class PlotProj:
         except (TypeError, ValueError):
             return default
 
-    def import_nlloc_obs(self, input_file: str, delimiter=r"\s+"):
+    # warn when this many events / picks are drawn (big files are slow)
+    MAX_EVENTS_WARN = 200
+    MAX_PICKS_WARN = 5000
+    MAX_ROW_WARNINGS = 10  # per-row warnings printed, the rest only counted
+
+    def _pick_time_window(self, start=None, end=None, use_traces=True):
+        """
+        (tmin, tmax) of the picks to load: the span of the loaded traces
+        (min starttime, max endtime), narrowed by start / end if given.
+        None means open on that side.
+        """
+        tmin = tmax = None
+        if use_traces and self.trace_list:
+            tmin = min(tr.stats.starttime for tr in self.trace_list) - 1.0
+            tmax = max(tr.stats.endtime for tr in self.trace_list) + 1.0
+        if start is not None:
+            start = UTCDateTime(start)
+            tmin = start if tmin is None else max(tmin, start)
+        if end is not None:
+            end = UTCDateTime(end)
+            tmax = end if tmax is None else min(tmax, end)
+        return tmin, tmax
+
+    def import_nlloc_obs(self, input_file: str, delimiter=r"\s+", start=None, end=None,
+                         use_traces=True):
         """
         Load picks from an ISP/CSV-like phase table with headers, e.g.
           Station_name Instrument Component P_phase_onset P_phase_descriptor First_Motion
@@ -3267,6 +3295,12 @@ class PlotProj:
             in their event,
           - each pick keeps its original row (error, coda, period...).
         S-wave polarity on import: '+'->'U', '-'->'D'  (P keeps U/D/?)
+
+        Time window: only picks between the start of the first loaded trace and
+        the end of the last one are loaded (use_traces=False: no limit), narrowed
+        by start / end (UTCDateTime or ISO string). An event is loaded when any
+        of its picks is inside. The rest is not drawn but kept, and written back
+        when the pick file is saved.
         """
         if not os.path.isfile(input_file):
             print(f"[ERROR] File not found: {input_file}")
@@ -3298,8 +3332,15 @@ class PlotProj:
         # or when it has several blank-line separated blocks (ISP multi-event).
         multi = explicit or len(blocks) > 1
 
+        tmin, tmax = self._pick_time_window(start, end, use_traces)
+
+        def in_window(t):
+            return (tmin is None or t >= tmin) and (tmax is None or t <= tmax)
+
         new_events, unassociated_extra = [], []
+        hidden_events, hidden_free = [], []
         added = duplicated = unmatched = skipped = 0
+        n_event = 0  # events read (loaded + outside the window): Event_N labels
         header = None
         cols = None
 
@@ -3335,10 +3376,7 @@ class PlotProj:
                 continue
 
             is_event = multi and (label is not None or not explicit)
-            if is_event:
-                ev = {"label": label or f"Event_{len(new_events) + 1}", "line": ev_line,
-                      "picks": [], "stations": set(), "entries": [], "extra": []}
-                new_events.append(ev)
+            parsed = []  # (sta, comp, phase, pol_ui, t, entry) of the block
 
             for line in body:
                 toks = split(line)
@@ -3346,7 +3384,8 @@ class PlotProj:
                     continue
                 if len(toks) != len(cols):
                     skipped += 1
-                    print(f"[WARN] Row skipped ({len(toks)} values, {len(cols)} columns): {line.strip()}")
+                    if skipped <= self.MAX_ROW_WARNINGS:
+                        print(f"[WARN] Row skipped ({len(toks)} values, {len(cols)} columns): {line.strip()}")
                     continue
                 raw = dict(zip(cols, toks))
                 try:
@@ -3357,7 +3396,8 @@ class PlotProj:
                     t = self._row_time(col(raw, "date"), col(raw, "hour_min"), col(raw, "seconds"))
                 except Exception as e:
                     skipped += 1
-                    print(f"[WARN] Row skipped: {e}")
+                    if skipped <= self.MAX_ROW_WARNINGS:
+                        print(f"[WARN] Row skipped: {e}")
                     continue
 
                 if phase.startswith("S"):
@@ -3372,11 +3412,30 @@ class PlotProj:
                          "coda": self._to_float(raw.get("Coda_duration"), 0.0),
                          "period": self._to_float(raw.get("Period"), 0.0),
                          "raw": raw}  # original row, written back unchanged
+                self._pick_order.setdefault(self._pick_key(sta, entry), len(self._pick_order))
+                parsed.append((sta, comp, phase, pol_ui, t, entry))
 
+            if is_event:
+                n_event += 1
+                ev_label = label or f"Event_{n_event}"
+                if parsed and not any(in_window(r[4]) for r in parsed):
+                    # whole event outside the time window: kept, not drawn
+                    times = [r[4] for r in parsed if r[2].startswith("P")] or [r[4] for r in parsed]
+                    hidden_events.append({"label": ev_label, "line": ev_line,
+                                          "time": UTCDateTime(sum(t.timestamp for t in times) / len(times)),
+                                          "rows": [(r[0], r[1], r[5]) for r in parsed]})
+                    continue
+                ev = {"label": ev_label, "line": ev_line,
+                      "picks": [], "stations": set(), "entries": [], "extra": []}
+                new_events.append(ev)
+
+            for sta, comp, phase, pol_ui, t, entry in parsed:
+                if not is_event and not in_window(t):
+                    hidden_free.append((sta, comp, entry))  # outside the time window: kept, not drawn
+                    continue
                 if is_event:
                     ev["picks"].append((t, phase))
                     ev["stations"].add(sta)
-                self._pick_order.setdefault(self._pick_key(sta, entry), len(self._pick_order))
 
                 targets, shared = self._station_pick_targets(sta, comp, phase, t)
                 if not targets:
@@ -3440,6 +3499,28 @@ class PlotProj:
             ev.pop("extra", None)
             ev.pop("picks", None)
             ev.pop("stations", None)
+        # Events / picks outside the time window: kept to be written back
+        used = {e["label"] for e in self.events} | {e["label"] for e in self._hidden_events}
+        n_hidden = 0
+        for ev in hidden_events:
+            if any(abs(e["time"] - ev["time"]) < 1e-3 and e["label"].split("#")[0] == ev["label"]
+                   for e in self.events + self._hidden_events):
+                continue  # file imported twice
+            base, k = ev["label"], 2
+            while ev["label"] in used:
+                ev["label"] = f"{base}#{k}"
+                k += 1
+            used.add(ev["label"])
+            for _, _, entry in ev["rows"]:
+                entry["event"] = ev["label"]
+            self._hidden_events.append(ev)
+            n_hidden += len(ev["rows"])
+        hidden_keys = {self._pick_key(s, e) for s, _, e in self._hidden_free}
+        for row in hidden_free:
+            if self._pick_key(row[0], row[2]) not in hidden_keys:
+                self._hidden_free.append(row)
+                n_hidden += 1
+
         known = {self._pick_key(a["station"], a["entry"]) for a in self._pick_archive}
         for extra in unassociated_extra:
             if self._pick_key(extra["station"], extra["entry"]) not in known:
@@ -3460,9 +3541,21 @@ class PlotProj:
             extra_msg.append(f"{unmatched} of stations or times not loaded, kept in the file")
         if skipped:
             extra_msg.append(f"{skipped} unreadable")
+        if n_hidden:
+            n_ev = len(hidden_events)
+            extra_msg.append(f"{n_hidden} outside the time window"
+                             + (f" ({n_ev} event(s))" if n_ev else "") + ", kept in the file")
         print(msg + (f" ({', '.join(extra_msg)})." if extra_msg else "."))
+        if tmin is not None or tmax is not None:
+            fmt = lambda t: t.strftime("%Y-%m-%d %H:%M:%S") if t is not None else "..."
+            print(f"[INFO] Time window: {fmt(tmin)} -> {fmt(tmax)}")
         if new_events:
             self.print_event_summary()
+        n_picks = sum(len(getattr(tr.stats, "picks", []) or []) for tr in self.trace_list)
+        if len(self.events) > self.MAX_EVENTS_WARN or n_picks > self.MAX_PICKS_WARN:
+            print(f"[WARN] {len(self.events)} events and {n_picks} picks loaded: drawing and "
+                  f"editing can be slow. Load a shorter span: "
+                  f"load_picks --file <file> --start <time> --end <time>")
 
     def _all_pick_records(self):
         """
@@ -3537,7 +3630,11 @@ class PlotProj:
         print(f"[INFO] {len(self.events)} event(s), {total} picks:")
         print(f"   {'#':>3}  {'Event':<14} {'Time (P centroid)':<23} {'Picks':>5} "
               f"{'Shown':>5} {'Stations':>8} {'Span (s)':>9}")
+        max_rows = 50
         for i, e in enumerate(self.events, start=1):
+            if i > max_rows:
+                print(f"   ... {len(self.events) - max_rows} more event(s) not listed.")
+                break
             span = e["last"] - e["first"]
             print(f"   {i:>3}  {e['label'][:14]:<14} {e['time'].strftime('%Y-%m-%d %H:%M:%S.%f')[:-4]:<23} "
                   f"{e['n_picks']:>5} {e['matched']:>5} {e['n_stations']:>8} {span:>9.2f}")
@@ -3656,10 +3753,15 @@ class PlotProj:
 
         if self.events:
             self._refresh_events()
-        labels = [e["label"] for e in self.events]
+        # events / picks outside the load time window are written back too
+        hidden = getattr(self, "_hidden_events", [])
+        all_events = sorted(self.events + hidden, key=lambda e: e["time"])
+        labels = [e["label"] for e in all_events]
         free_rows, event_rows = [], {lab: [] for lab in labels}
+        hidden_records = [(s, c, e, None, False) for ev in hidden for s, c, e in ev["rows"]]
+        hidden_records += [(s, c, e, None, False) for s, c, e in getattr(self, "_hidden_free", [])]
         # same row order as the imported file; new picks after them, by time
-        records = sorted(self._all_pick_records(),
+        records = sorted(self._all_pick_records() + hidden_records,
                          key=lambda r: (self._pick_order.get(self._pick_key(r[0], r[2]), float("inf")),
                                         r[2]["time"]))
         for station, channel, entry, _, _ in records:
@@ -3668,7 +3770,7 @@ class PlotProj:
             (event_rows[lab] if lab in event_rows else free_rows).append(row)
 
         blocks = []
-        for ev in self.events:
+        for ev in all_events:
             if event_rows[ev["label"]]:
                 blocks.append((ev, event_rows[ev["label"]]))
         if free_rows:

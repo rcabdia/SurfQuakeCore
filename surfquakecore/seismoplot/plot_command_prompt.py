@@ -9,6 +9,7 @@ import os
 import readline
 import atexit
 import shlex
+from obspy import UTCDateTime
 from typing import Optional
 from surfquakecore.data_processing.processing_methods import filter_trace, print_surfquake_trace_headers
 
@@ -666,10 +667,15 @@ class PlotCommandPrompt:
         """
         Load picks from an ISP/CSV-like table (with headers) and draw them.
         Usage:
-            loadisp --file <path> [--delim <regex_or_char>]
+            load_picks --file <path> [--delim <regex_or_char>]
+                       [--start <time>] [--end <time>] [--all]
+        Only picks inside the loaded traces' time span are loaded (narrowed by
+        --start / --end); --all: no limit. The rest is kept in the file.
         """
         path = None
         delim = r"\s+"
+        start = end = None
+        use_traces = True
 
         it = iter(args[1:])
         for arg in it:
@@ -685,16 +691,36 @@ class PlotCommandPrompt:
                 except StopIteration:
                     print("[ERROR] Missing value after --delim")
                     return
+            elif arg in ("--start", "--end"):
+                try:
+                    value = UTCDateTime(next(it))
+                except StopIteration:
+                    print(f"[ERROR] Missing value after {arg}")
+                    return
+                except Exception:
+                    print(f"[ERROR] Invalid time after {arg} (e.g. 2024-01-03T10:00:00)")
+                    return
+                if arg == "--start":
+                    start = value
+                else:
+                    end = value
+            elif arg == "--all":
+                use_traces = False
 
         if not path:
-            print("[ERROR] Use: loadisp --file <path> [--delim <regex_or_char>]")
+            print("[ERROR] Use: load_picks --file <path> [--delim <regex_or_char>] "
+                  "[--start <time>] [--end <time>] [--all]")
+            return
+        if start is not None and end is not None and end <= start:
+            print("[ERROR] --end must be after --start")
             return
         if not os.path.exists(path):
             print(f"[ERROR] File not found: {path}")
             return
 
         try:
-            self.plot_proj.import_nlloc_obs(path, delimiter=delim)
+            self.plot_proj.import_nlloc_obs(path, delimiter=delim, start=start, end=end,
+                                            use_traces=use_traces)
             if getattr(self.plot_proj, "fig", None):
                 self.plot_proj._redraw_picks()
                 self.plot_proj._update_info_box()
@@ -3312,7 +3338,8 @@ class PlotCommandPrompt:
 
             "Polarization & Picking": [
                 ("pm", "Particle motion analysis"),
-                ("load_picks", "Import picks from file (NLL file format, load_picks --file <file_path>"),
+                ("load_picks", "Import picks from file (NLL file format): load_picks --file <file_path> "
+                               "[--start <time>] [--end <time>] [--all]"),
                 ("plot_type", "Change plotting mode (standard, record, overlay)"),
             ],
 
