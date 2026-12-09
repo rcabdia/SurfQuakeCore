@@ -2259,17 +2259,16 @@ class PlotCommandPrompt:
     def _cmd_type(self, args):
         """
         Change the plotting mode.
-        Usage: mode <plot_mode>
-        Example: mode time | mode filtered | mode summary
+        Usage: plot_type <standard|overlay|record>
         """
         if len(args) != 2:
-            print("Usage: mode <plot_type>")
+            print(f"Usage: plot_type <{'|'.join(self.plot_proj.available_modes)}>")
             return
 
         new_mode = args[1].lower()
         if new_mode not in self.plot_proj.available_modes:
             print(
-                f"[ERROR] Unknown mode '{new_mode}'. Available plot types: {', '.join(self.plot_proj.available_types)}")
+                f"[ERROR] Unknown mode '{new_mode}'. Available plot types: {', '.join(self.plot_proj.available_modes)}")
             return
 
         self.plot_proj.plot_config["plot_type"] = new_mode
@@ -2534,8 +2533,6 @@ class PlotCommandPrompt:
             self.plot_proj.clear_plot()
             self.prompt_active = False
             self._exit_code = "replot"
-
-            print(f"[INFO] Concatenation complete. Now {len(st)} traces after merge.")
 
             print(f"[INFO] Concatenation complete. Now {len(st)} traces after merge.")
 
@@ -3392,6 +3389,102 @@ class PlotCommandPrompt:
 
         # Detailed help content per command
         detailed_help = {
+            "n": """
+        n
+            Show the next page of traces (traces_per_fig traces per page).
+
+            Example:
+                >> n
+        """,
+            "b": """
+        b
+            Show the previous page of traces.
+
+            Example:
+                >> b
+        """,
+            "p": """
+        p
+            Leave the prompt and go back to the figure (picking mode): double
+            click or 'e' to pick, keys 1-6 for quick picks, 'd' to delete a
+            pick, 'v' to open the prompt again. Inside a macro, 'p' stops it.
+
+            Example:
+                >> p
+        """,
+            "exit": """
+        exit
+            Close the figure and end the interactive session. Picks are saved
+            as you make them (pick_output_file), nothing else is asked.
+
+            Example:
+                >> exit
+        """,
+            "help": """
+        help [command]
+            Without arguments: list of all commands by group.
+            With a command (or its alias): its usage, options and examples.
+
+            Examples:
+                >> help
+                >> help filter
+                >> help b2f
+        """,
+            "info": """
+        info
+            Print the headers of all loaded traces (id, times, sampling rate,
+            samples, picks, coordinates and event data when available), three
+            traces side by side.
+
+            Example:
+                >> info
+        """,
+            "plot_type": """
+        plot_type <standard|overlay|record>
+            Change how the traces are drawn and redraw:
+                standard  one trace per subplot, by pages
+                overlay   all traces in the same axes
+                record    record section (traces sorted by distance or date,
+                          see record_option in the plotting config)
+
+            Example:
+                >> plot_type record
+        """,
+            "concat": """
+        concat
+            Merge the segments of the same trace id (same network, station,
+            location and channel) into one trace with ObsPy merge. Gaps and
+            overlaps are filled by interpolation. Applies to the displayed
+            traces; goes back to the first page.
+
+            Example:
+                >> concat
+        """,
+            "load_picks": """
+        load_picks --file <path> [--delim <char>] [--start <time>] [--end <time>] [--all]
+            Load picks from a pick table with header (ISP / NLLoc input or the
+            SurfQuake pick file), single or multi-event, and draw them. Later
+            edits are written back to that file in the same format.
+
+            Only picks inside the time span of the loaded traces are loaded
+            (an event is loaded when any of its picks is inside). The rest is
+            not drawn but stays in the file: it is written back when picks are
+            saved. A warning is printed when many events / picks are loaded.
+
+            Parameters:
+                --file   pick file
+                --delim  column delimiter, default whitespace (e.g. ',' or ';')
+                --start  load only picks from this time  (YYYY-MM-DDTHH:MM:SS)
+                --end    load only picks up to this time
+                --all    no time limit: load every pick of the file
+
+            From the plotting config: auto_load_pick_file, pick_start, pick_end.
+
+            Examples:
+                >> load_picks --file picks.txt
+                >> load_picks --file nll_input.txt --start 2021-01-26T21:10:00 --end 2021-01-26T21:20:00
+                >> load_picks --file picks.csv --delim , --all
+        """,
             "denoise": """
         denoise [--wavelet <name>] [--threshold <t>]
             Wavelet (DWT) denoising, as the processing step wavelet_denoise:
@@ -4089,7 +4182,8 @@ class PlotCommandPrompt:
                 "batch": "macro",
                 "denoise_dwt": "denoise",
                 "differentiate": "diff",
-                "integrate": "int"
+                "integrate": "int",
+                "deconvolve": "deconv"
             }
             cmd = aliases.get(cmd, cmd)
 
