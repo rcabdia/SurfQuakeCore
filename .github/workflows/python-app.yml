@@ -28,6 +28,11 @@ jobs:
         python -m pip install --upgrade pip
         pip install flake8 pytest
         if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+    - name: Install optional fk-synthetics (builds the hspec96 Fortran kernel)
+      run: |
+        gfortran --version | head -1
+        pip install ./fk-synthetics
+        python -c "import fk_synthetics as f; print('fk_synthetics kernel built:', f.HAS_HSPEC96)"
     - name: Lint with flake8
       run: |
         # stop the build if there are Python syntax errors or undefined names

@@ -11,8 +11,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-import fk_synthetics as fk
-from fk_synthetics.runner import HSpec96, DistanceSpec, SourceDepths
+# fk-synthetics is an optional SurfQuake package: when it is not installed
+# (e.g. a plain `pytest` from the SurfQuakeCore root) skip these tests.
+fk = pytest.importorskip("fk_synthetics")
+from fk_synthetics.runner import HSpec96, DistanceSpec, SourceDepths  # noqa: E402
 
 HERE = Path(__file__).parent
 CRUST = HERE / "model_crust.d"
