@@ -79,8 +79,18 @@ plotting:
   pick_output_file: ./picks.csv
 
   # Load the picks of pick_output_file automatically when the figure opens.
+  # Only the picks inside the time span of the loaded traces are loaded (an event
+  # is loaded when any of its picks is inside). The rest is not drawn but stays
+  # in the file: it is written back when the picks are saved.
   # default: false
   auto_load_pick_file: false
+
+  # Narrow that time span further (useful for files with many events).
+  # Times as YYYY-MM-DDTHH:MM:SS; empty or null = the start / end of the traces.
+  # From the prompt: load_picks --file <file> --start <time> --end <time> [--all]
+  # default: null
+  pick_start: null
+  pick_end: null
 
   # Multi-event pick files: a new pick goes to the event whose picks span
   # [first pick - tolerance, last pick + tolerance] (seconds). Outside every event

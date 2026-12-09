@@ -113,6 +113,8 @@ class PlotProj:
             "show_info_picks": False,
             "pick_output_file": "./picks.csv",
             "auto_load_pick_file": False,
+            "pick_start": None,  # auto-loaded picks: only from this time (None = start of the traces)
+            "pick_end": None,  # ... and up to this time (None = end of the traces)
             "show_crosshair": "single",
             "show_help": True,
             "plot_output_path": None,  # <-- NEW: folder to auto-save figures; None = disabled
@@ -674,7 +676,20 @@ class PlotProj:
 
         if self.plot_config.get("auto_load_pick_file", False):
             pick_file = self.plot_config.get("pick_output_file", "./picks.csv")
-            self.import_nlloc_obs(pick_file)
+            bounds = {}
+            for key, name in (("pick_start", "start"), ("pick_end", "end")):
+                value = self.plot_config.get(key)
+                if value in (None, "", "none", "None", "null"):
+                    continue
+                try:
+                    bounds[name] = UTCDateTime(value)  # ISO string or a YAML date
+                except Exception:
+                    print(f"[WARN] {key} = {value!r} is not a valid time, ignored "
+                          f"(e.g. 2024-01-03T10:00:00)")
+            if "start" in bounds and "end" in bounds and bounds["end"] <= bounds["start"]:
+                print("[WARN] pick_end must be after pick_start: both ignored")
+                bounds = {}
+            self.import_nlloc_obs(pick_file, **bounds)
 
         ### Automatic saving plot
         if not self.plot_config.get("show_plot", True):

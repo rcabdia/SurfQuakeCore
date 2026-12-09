@@ -11,6 +11,8 @@ plotting:
   show_arrivals: False
   pick_output_file: ./picks.csv
   auto_load_pick_file: False
+  pick_start: null    # e.g. 2021-01-26T21:10:00 (null = start of the traces)
+  pick_end: null      # e.g. 2021-01-26T21:20:00 (null = end of the traces)
   show_info_picks: False
   show_crosshair: False
   backend: TkAgg
