@@ -9,7 +9,7 @@ Tools around surf96.Surf96Solver for the `surfquake surfdisp` command:
     write_dispersion_csv(...)     -> CSV like
         period,phase_velocity_rayleigh,phase_velocity_love,
                group_velocity_rayleigh,group_velocity_love
-    plot_dispersion(...)          -> PNG figure
+    plot_dispersion(...)          -> figure (format from the file suffix, e.g. .pdf)
 """
 
 from __future__ import annotations

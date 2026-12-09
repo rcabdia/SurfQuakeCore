@@ -92,7 +92,7 @@ def test_cli_surfdisp(model_file, monkeypatch, capsys):
     with pytest.raises(SystemExit) as exc:          # main() exits 0 after a command
         main()
     assert exc.value.code == 0
-    assert out.is_file() and out.with_suffix(".png").is_file()
+    assert out.is_file() and out.with_suffix(".pdf").is_file()
     header = out.read_text().splitlines()[0]
     assert header == ("period,phase_velocity_rayleigh,phase_velocity_love,"
                       "group_velocity_rayleigh,group_velocity_love")
