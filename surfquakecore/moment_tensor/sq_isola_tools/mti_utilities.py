@@ -269,7 +269,7 @@ class MTIManager:
     @classmethod
     def default_processing(cls, files_path, origin_time,
                            inventory, output_directory, regional=True, remove_response=True,
-                           save_stream_plot=True):
+                           save_stream_plot=True, event_lat=None, event_lon=None):
         all_traces = []
         origin_time = UTCDateTime(origin_time)
 
@@ -329,8 +329,13 @@ class MTIManager:
             print(error)
 
         if save_stream_plot:
-            output_dir = os.path.join(output_directory, "stream_raw.png")
-            st.plot(outfile=output_dir, size=(800, 600))
+            # record section sorted by epicentral distance (one row per station if the event location is unknown)
+            from surfquakecore.moment_tensor.sq_isola_tools.record_section import plot_record_section
+            try:
+                plot_record_section(st, inventory, origin_time, os.path.join(output_directory, "stream_raw.png"),
+                                    lat=event_lat, lon=event_lon)
+            except Exception as error:
+                print("Record section of the waveforms could not be plotted: " + repr(error))
 
         return st
 

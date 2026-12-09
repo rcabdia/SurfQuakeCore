@@ -19,7 +19,8 @@ Page 1 (A4 portrait):
 * map of the stations (GEBCO by default, see :func:`plot_stations`)
 * fit of the waveforms, as many stations as fit on the page
 
-The waveforms of the remaining stations continue on the next pages.
+The waveforms of the remaining stations continue on the next pages; the last page (landscape) is the record
+section of the processed data (``stream_raw.png``), when the inversion saved it.
 """
 
 import os
@@ -105,6 +106,16 @@ def _write_report(self, outfile, basemap, network, event_id):
 			fig.text(_MARGIN, 0.965, f'Waveform fit (continued, {page + 2})', fontsize=11, fontweight='bold')
 			fig.text(1 - _MARGIN, 0.965, f'Event ID {event_id}', fontsize=9, color='0.35', ha='right')
 			_show_image(fig, _render_waveforms(self, chunk, tmp), [_MARGIN, 0.03, 1 - 2 * _MARGIN, 0.92])
+			pdf.savefig(fig)
+			plt.close(fig)
+
+		# last page, landscape: record section of the processed data, saved by the waveform processing
+		section = os.path.join(self.outdir, 'stream_raw.png')
+		if os.path.isfile(section):
+			fig = plt.figure(figsize=(A4[1], A4[0]))
+			fig.text(_MARGIN, 0.945, 'Data (record section)', fontsize=11, fontweight='bold')
+			fig.text(1 - _MARGIN, 0.945, f'Event ID {event_id}', fontsize=9, color='0.35', ha='right')
+			_show_image(fig, plt.imread(section), [_MARGIN, 0.03, 1 - 2 * _MARGIN, 0.89], anchor='C')
 			pdf.savefig(fig)
 			plt.close(fig)
 
@@ -237,9 +248,9 @@ def _waveforms_that_fit(self, stations, rect, tmp, min_scale=0.8):
 	return [], None
 
 
-def _show_image(fig, image, rect):
-	"""Image in the axes box rect, as large as fits, anchored to the top."""
+def _show_image(fig, image, rect, anchor='N'):
+	"""Image in the axes box rect, as large as fits, anchored to the top (or to ``anchor``)."""
 	ax = fig.add_axes(rect)
 	ax.imshow(image, interpolation='lanczos')
-	ax.set_anchor('N')
+	ax.set_anchor(anchor)
 	ax.axis('off')

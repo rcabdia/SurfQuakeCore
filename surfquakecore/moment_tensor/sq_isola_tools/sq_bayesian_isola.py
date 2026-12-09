@@ -238,7 +238,8 @@ class BayesianIsolaCore:
                     output_directory=local_folder,
                     regional=True,
                     remove_response=mti_config.signal_processing_parameters.remove_response,
-                    save_stream_plot=save_stream_plot)
+                    save_stream_plot=save_stream_plot,
+                    event_lat=mti_config.latitude, event_lon=mti_config.longitude)
 
             with self._load_work_directory(local_folder, save_green=self.save_green,
                                            use_precalculated_Green=self.use_precalculated_Green) as green_func_dir:
