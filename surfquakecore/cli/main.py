@@ -229,7 +229,7 @@ def _create_actions():
 
         "surfdisp": _CliActions(
             name="surfdisp", run=_surfdisp,
-            description="Rayleigh / Love dispersion curves (phase + group velocity) of a CPS model96"),
+            description="Rayleigh / Love dispersion curves (phase & group velocity)"),
 
         "make_config": _CliActions(name="make_config", run=_make_config,
                                    description="Generate Sample Config files"),
@@ -310,12 +310,9 @@ def _command_groups():
         "Section 7: Receiver Functions": [
             "rf_cut", "rf_compute", "rf_plot", "rf_hk", "rf_ccp", "rf_map",
         ],
-        "Section 8: Synthetic Seismograms (optional: pip install surfquake[synth])": [
-            "hspec96", "hpulse96", "synthetics",
-        ],
-        "Section 9: Surface-Wave Dispersion": [
-            "surfdisp",
-        ],
+        "Section 8: Synthetic Seismograms & Forward modelling of Surface-Wave Dispersion": [
+            "hspec96", "hpulse96", "synthetics", "surfdisp"
+        ]
     }
 
 
@@ -5241,7 +5238,7 @@ Examples:
     earth.add_argument("--sph", action="store_true",
                        help="Treat the model as spherical earth (earth-flattening)")
     arg_parse.add_argument("--plot", action="store_true",
-                           help="Also save a figure (same name as the CSV, .png)")
+                           help="Also save a figure (same name as the CSV, .pdf)")
     parsed = arg_parse.parse_args()
 
     from pathlib import Path
@@ -5284,8 +5281,8 @@ Examples:
             if nfound < periods.size:
                 print(f"  note: {c} found at {nfound} of {periods.size} periods (nan elsewhere)")
     if parsed.plot:
-        png = plot_dispersion(table, out.with_suffix(".png"), title=f"{model_path.name}: {title}")
-        print(f"Figure : {png}")
+        pdf = plot_dispersion(table, out.with_suffix(".pdf"), title=f"{model_path.name}: {title}")
+        print(f"Figure : {pdf}")
 
 
 if __name__ == "__main__":

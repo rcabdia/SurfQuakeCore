@@ -10,7 +10,6 @@ Command Line Interface: python -m fk_synthetics.cli.main
 import argparse
 import glob
 import sys
-import time
 import warnings
 import os
 import shutil
@@ -114,14 +113,13 @@ def _hspec96py(prog: str = "fk hspec96py") -> None:
     p = argparse.ArgumentParser(
         prog=prog,
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog = """
+        epilog="""
 
         Overview:
         The main porpuse of this program is to generate Green's Functions in frequency domain. 
         Given an earth model and a set of range distance, source and receiver depths, 
-        it computes Greens functions storaging the Green's functions at file hspec96.grn 
-        This permits creating record sections for vertical seismic profiling as well as ordinary refraction lines.
-
+        it computes Greens functions storaging the Green's functions at file hspec96.grn.
+       
         Notes:
         To generate synthetics as free as possible from numerical artifacts, due to the time and 
         space domain periodicity caused by sampling in the frequency - wav enumber domain, 
