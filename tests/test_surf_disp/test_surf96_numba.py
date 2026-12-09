@@ -50,3 +50,50 @@ def test_backend_selection():
     out = Surf96Solver(m).dispersion(PERIODS, "rayleigh", 1)
     assert out["group"] is None and out["state"]["backend"] == "numba"
     assert np.all(np.isfinite(out["phase"][0]))
+
+
+# --------------------------------------------------------------------------
+# dispersion_many: many models in parallel
+# --------------------------------------------------------------------------
+from surfquakecore.surf_disp.surf96 import dispersion_many
+
+
+def _random_models(n, seed=3):
+    rng = np.random.default_rng(seed)
+    out = []
+    for i in range(n):
+        nl = int(rng.integers(3, 15))
+        vs = np.sort(rng.uniform(2.3, 4.7, nl))
+        vp = vs * 1.75
+        rho = 1.74 * vp ** 0.25
+        if i % 4 == 0:                       # water layer on top
+            vs[0], vp[0], rho[0] = 0.0, 1.5, 1.03
+        out.append(LayeredModel(rng.uniform(0.5, 6.0, nl - 1), vp, vs, rho))
+    return out
+
+
+@pytest.mark.parametrize("wave", ["rayleigh", "love"])
+@pytest.mark.parametrize("iflsph", [0, 1])
+def test_many_identical_to_one_by_one(wave, iflsph):
+    models = _random_models(24)
+    out = dispersion_many(models, PERIODS, wave, 2, return_group=True,
+                          iflsph=iflsph, n_threads=2)
+    assert out["phase"].shape == (24, 2, PERIODS.size)
+    for i, m in enumerate(models):
+        ref = Surf96Solver(m, iflsph).dispersion(PERIODS, wave, 2, return_group=True)
+        np.testing.assert_array_equal(out["phase"][i], ref["phase"])
+        np.testing.assert_array_equal(out["group"][i], ref["group"])
+        assert out["state"][i]["failed_from_index"] == ref["state"]["failed_from_index"]
+
+
+def test_many_python_backend_and_options():
+    import numba
+    models = _random_models(3)
+    nthreads = numba.get_num_threads()
+    a = dispersion_many(models, PERIODS, "rayleigh", 1, backend="python")
+    b = dispersion_many(models, PERIODS, "rayleigh", 1, n_threads=1)
+    assert a["group"] is None and b["group"] is None
+    np.testing.assert_allclose(b["phase"], a["phase"], atol=1e-5)
+    assert numba.get_num_threads() == nthreads          # restored
+    with pytest.raises(ValueError):
+        dispersion_many([], PERIODS)

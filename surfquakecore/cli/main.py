@@ -227,6 +227,10 @@ def _create_actions():
             name="synthetics", run=_synthetics,
             description="Synthetic seismograms from Green's functions: DC, MT, explosion, force (fmech96)"),
 
+        "surfdisp": _CliActions(
+            name="surfdisp", run=_surfdisp,
+            description="Rayleigh / Love dispersion curves (phase + group velocity) of a CPS model96"),
+
         "make_config": _CliActions(name="make_config", run=_make_config,
                                    description="Generate Sample Config files"),
 
@@ -308,6 +312,9 @@ def _command_groups():
         ],
         "Section 8: Synthetic Seismograms (optional: pip install surfquake[synth])": [
             "hspec96", "hpulse96", "synthetics",
+        ],
+        "Section 9: Surface-Wave Dispersion": [
+            "surfdisp",
         ],
     }
 
@@ -5184,6 +5191,101 @@ def _hpulse96():
 def _synthetics():
     """surfquake synthetics: combine Green's functions into seismograms."""
     _fk_command("_synthetics", "synthetics")
+
+
+# ------------------------------------------------------------------
+# Section 9: surface-wave dispersion (surf96, Numba accelerated)
+# ------------------------------------------------------------------
+
+def _surfdisp():
+    """surfquake surfdisp: dispersion curves of a CPS model96 file."""
+    arg_parse = ArgumentParser(
+        prog=f"{__entry_point_name} surfdisp",
+        description="Rayleigh and Love phase / group velocity dispersion curves of a "
+                    "1-D model (CPS model96 format), computed with surf96.",
+        formatter_class=RawDescriptionHelpFormatter,
+        epilog=f"""
+Output is a CSV file with columns
+    period, phase_velocity_rayleigh, phase_velocity_love,
+            group_velocity_rayleigh, group_velocity_love
+(higher modes add ..._mode1, ..._mode2; 'nan' where a mode does not exist).
+Flat or spherical earth is taken from the model header (override with --flat / --sph).
+
+Examples:
+  {__entry_point_name} surfdisp -M DOCTAR-1D.out
+  {__entry_point_name} surfdisp -M model.d -o disp.csv --pmin 1 --pmax 150 --np 100
+  {__entry_point_name} surfdisp -M model.d -w rayleigh -n 3 --plot
+  {__entry_point_name} surfdisp -M model.d -p 1,2,5,10,20,50
+  {__entry_point_name} surfdisp -M model.d -p periods.txt --phase-only
+""")
+    arg_parse.add_argument("-M", "--model", required=True, help="Model file (CPS model96)")
+    arg_parse.add_argument("-o", "--out", default=None,
+                           help="Output CSV (default: <model name>_dispersion.csv next to the model)")
+    arg_parse.add_argument("-w", "--wave", choices=["rayleigh", "love", "both"], default="both",
+                           help="Wave type (default: both)")
+    arg_parse.add_argument("-n", "--nmodes", type=int, default=1,
+                           help="Number of modes, 1 = fundamental only (default: 1)")
+    arg_parse.add_argument("-p", "--periods", default=None,
+                           help="Periods (s): comma list '1,2,5' or a file with periods in the "
+                                "first column. Overrides --pmin/--pmax/--np")
+    arg_parse.add_argument("--pmin", type=float, default=1.0, help="Minimum period, s (default: 1)")
+    arg_parse.add_argument("--pmax", type=float, default=150.0, help="Maximum period, s (default: 150)")
+    arg_parse.add_argument("--np", dest="npts", type=int, default=100,
+                           help="Number of periods (default: 100)")
+    arg_parse.add_argument("--lin", action="store_true",
+                           help="Linearly spaced periods (default: logarithmic)")
+    arg_parse.add_argument("--phase-only", action="store_true",
+                           help="Phase velocity only (no group velocity, faster)")
+    earth = arg_parse.add_mutually_exclusive_group()
+    earth.add_argument("--flat", action="store_true", help="Treat the model as flat earth")
+    earth.add_argument("--sph", action="store_true",
+                       help="Treat the model as spherical earth (earth-flattening)")
+    arg_parse.add_argument("--plot", action="store_true",
+                           help="Also save a figure (same name as the CSV, .png)")
+    parsed = arg_parse.parse_args()
+
+    from pathlib import Path
+    import numpy as np
+    from surfquakecore.surf_disp.disp_tools import (
+        read_model96, make_periods, dispersion_table, write_dispersion_csv, plot_dispersion)
+
+    try:
+        model, iflsph, title = read_model96(parsed.model)
+        if parsed.flat:
+            iflsph = 0
+        elif parsed.sph:
+            iflsph = 1
+        periods = make_periods(parsed.pmin, parsed.pmax, parsed.npts,
+                               "lin" if parsed.lin else "log", parsed.periods)
+        if parsed.nmodes < 1:
+            raise ValueError("--nmodes must be >= 1")
+    except (OSError, ValueError) as e:
+        print(f"[ERROR] {e}")
+        sys.exit(1)
+
+    waves = ("rayleigh", "love") if parsed.wave == "both" else (parsed.wave,)
+    model_path = Path(parsed.model)
+    out = Path(parsed.out) if parsed.out else model_path.with_name(model_path.stem + "_dispersion.csv")
+
+    print(f"Model : {model_path}  ({title}; {model.nlayer} layers incl. halfspace, "
+          f"{'spherical' if iflsph else 'flat'} earth"
+          f"{', water layer on top' if model.vs[0] <= 0 else ''})")
+    print(f"Periods: {periods.size} from {periods[0]:g} to {periods[-1]:g} s; "
+          f"waves: {', '.join(waves)}; modes: {parsed.nmodes}; "
+          f"{'phase' if parsed.phase_only else 'phase + group'} velocity")
+
+    table = dispersion_table(model, periods, waves=waves, nmodes=parsed.nmodes,
+                             group=not parsed.phase_only, iflsph=iflsph)
+    write_dispersion_csv(table, out)
+    print(f"Written: {out}")
+    for c in table:
+        if c != "period":
+            nfound = int(np.isfinite(table[c]).sum())
+            if nfound < periods.size:
+                print(f"  note: {c} found at {nfound} of {periods.size} periods (nan elsewhere)")
+    if parsed.plot:
+        png = plot_dispersion(table, out.with_suffix(".png"), title=f"{model_path.name}: {title}")
+        print(f"Figure : {png}")
 
 
 if __name__ == "__main__":

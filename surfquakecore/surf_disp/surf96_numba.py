@@ -27,7 +27,7 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from numba import njit
+from numba import njit, prange
 
 TWOPI = 2.0 * np.pi
 
@@ -511,3 +511,40 @@ def dispersion_kernel(periods, nmodes, ifunc, h, vp, vs, rho,
                         group[iq, k] = numer / denom
 
     return phase, group, last_ok, failed
+
+
+# ---------------------------------------------------------------------------
+# Many models in parallel (one model per thread, prange)
+# ---------------------------------------------------------------------------
+
+@njit(parallel=True, cache=True)
+def dispersion_batch_kernel(periods, nmodes, ifunc, H, VP, VS, RHO, NL,
+                            CC, BETMX, dc, onea, return_group, hfrac):
+    """
+    Run dispersion_kernel for every model, models distributed over threads.
+
+    H, VP, VS, RHO : (nmod, nlmax) padded arrays; model i uses its first
+                     NL[i] layers (H: first NL[i]-1 thicknesses).
+    CC, BETMX      : (nmod,) per-model start values (_cps_start_values).
+    Returns PHASE, GROUP (nmod, nmodes, nper), LAST, FAILED (nmod, nmodes).
+    """
+    nmod = NL.shape[0]
+    nper = periods.shape[0]
+    PHASE = np.full((nmod, nmodes, nper), np.nan)
+    GROUP = np.full((nmod, nmodes, nper), np.nan)
+    LAST = np.full((nmod, nmodes), -1, dtype=np.int64)
+    FAILED = np.full((nmod, nmodes), -1, dtype=np.int64)
+
+    for i in prange(nmod):
+        n = NL[i]
+        ph, gr, lo, fa = dispersion_kernel(
+            periods, nmodes, ifunc,
+            np.ascontiguousarray(H[i, :n - 1]), np.ascontiguousarray(VP[i, :n]),
+            np.ascontiguousarray(VS[i, :n]), np.ascontiguousarray(RHO[i, :n]),
+            CC[i], dc, onea, BETMX[i], return_group, hfrac)
+        PHASE[i] = ph
+        GROUP[i] = gr
+        LAST[i] = lo
+        FAILED[i] = fa
+
+    return PHASE, GROUP, LAST, FAILED

@@ -629,6 +629,41 @@ class RootFinder:
 # 5) Main solver: CPS-mapped looping over modes and periods
 # ---------------------------
 
+def _cps_start_values(model: LayeredModel) -> Tuple[float, float, float]:
+    """
+    CPS starting values for the root search, shared by Surf96Solver and
+    dispersion_many: (betmn, betmx, cc1) with cc1 the initial phase velocity.
+    """
+    betmx = -1e20
+    betmn = 1e20
+    jmn = 0
+    jsol = 1
+
+    for i in range(model.nlayer):
+        if model.vs[i] > 0.01 and model.vs[i] < betmn:
+            betmn = model.vs[i]
+            jmn = i
+            jsol = 1
+        elif model.vs[i] <= 0.01 and model.vp[i] < betmn:
+            betmn = model.vp[i]
+            jmn = i
+            jsol = 0
+        if model.vs[i] > betmx:
+            betmx = model.vs[i]
+
+    # Starting phase velocity estimate (CPS uses gtsolh or betmn for water)
+    if jsol == 0:
+        cc1 = betmn
+    else:
+        # very small port of gtsolh root for halfspace Rayleigh estimate:
+        # for our purposes, keep it simple: start just below Vs of min layer
+        cc1 = 0.95 * betmn
+
+    cc1 = 0.95 * cc1
+    cc1 = 0.90 * cc1
+    return float(betmn), float(betmx), float(cc1)
+
+
 class Surf96Solver:
     """
     Professional-ish SURF96-like solver.
@@ -706,34 +741,7 @@ class Surf96Solver:
         model = self._prepare_model(ifunc)
         secular = self._secular(ifunc)
 
-        # Determine betmx/betmn like CPS (based on solids)
-        betmx = -1e20
-        betmn = 1e20
-        jmn = 0
-        jsol = 1
-
-        for i in range(model.nlayer):
-            if model.vs[i] > 0.01 and model.vs[i] < betmn:
-                betmn = model.vs[i]
-                jmn = i
-                jsol = 1
-            elif model.vs[i] <= 0.01 and model.vp[i] < betmn:
-                betmn = model.vp[i]
-                jmn = i
-                jsol = 0
-            if model.vs[i] > betmx:
-                betmx = model.vs[i]
-
-        # Starting phase velocity estimate (CPS uses gtsolh or betmn for water)
-        if jsol == 0:
-            cc1 = betmn
-        else:
-            # very small port of gtsolh root for halfspace Rayleigh estimate:
-            # for our purposes, keep it simple: start just below Vs of min layer
-            cc1 = 0.95 * betmn
-
-        cc1 = 0.95 * cc1
-        cc1 = 0.90 * cc1
+        betmn, betmx, cc1 = _cps_start_values(model)
         cc = float(cc1)
         dc = abs(float(ddc))
         one = 1e-2
@@ -848,6 +856,113 @@ class Surf96Solver:
             # You can postprocess NaN->0 if you need file-format compatibility.
 
         return {"periods": periods, "phase": phase, "group": group, "state": state}
+
+
+# ---------------------------
+# 5b) Many models at once (parallel)
+# ---------------------------
+
+def dispersion_many(models: List[LayeredModel],
+                    periods: np.ndarray,
+                    wave: str = "rayleigh",
+                    nmodes: int = 1,
+                    ddc: float = 0.005,
+                    sone: float = 1.5,
+                    hfrac: float = 0.005,
+                    return_group: bool = False,
+                    iflsph: int = 0,
+                    backend: str = "auto",
+                    n_threads: Optional[int] = None) -> Dict:
+    """
+    Dispersion curves for many models, e.g. inside an inversion.
+
+    With the Numba backend the models are distributed over CPU cores
+    (numba prange); each model is solved by exactly the same compiled code
+    as Surf96Solver(model).dispersion(...), so the curves are identical to
+    calling it model by model.  Models may have different numbers of layers.
+
+    Parameters
+    ----------
+    models    : list of LayeredModel
+    periods, wave, nmodes, ddc, sone, hfrac, return_group :
+                as in Surf96Solver.dispersion (same periods for every model)
+    iflsph    : 0 flat, 1 spherical flattening (applied to every model)
+    backend   : "auto" (Numba if available), "numba" or "python"
+                ("python" loops over the pure-Python reference, no parallelism)
+    n_threads : number of threads (default: numba's default, all cores)
+
+    Returns
+    -------
+    dict with
+      phase : (nmodels, nmodes, nper) array, NaN where no root was found
+      group : same shape, or None if return_group is False
+      state : list of per-model state dicts (as Surf96Solver.dispersion)
+    """
+    models = list(models)
+    if not models:
+        raise ValueError("models is empty")
+    periods = np.asarray(periods, dtype=float)
+    nmodes = int(nmodes)
+    ifunc = 1 if wave.lower().startswith("lov") else 2
+    dc = abs(float(ddc))
+    onea = float(sone) if sone >= 0.01 else 2.0
+
+    probe = Surf96Solver(models[0], iflsph, backend=backend)
+    if probe.backend == "python":
+        outs = [Surf96Solver(m, iflsph, backend="python").dispersion(
+                    periods, wave, nmodes, ddc=ddc, sone=sone, hfrac=hfrac,
+                    return_group=return_group) for m in models]
+        return {"periods": periods,
+                "phase": np.stack([o["phase"] for o in outs]),
+                "group": np.stack([o["group"] for o in outs]) if return_group else None,
+                "state": [o["state"] for o in outs]}
+
+    import numba
+    from surfquakecore.surf_disp.surf96_numba import dispersion_batch_kernel
+
+    # flatten (if asked) and CPS start values per model, then pack (padded)
+    prepared = [Surf96Solver(m, iflsph, backend="python")._prepare_model(ifunc) for m in models]
+    nmod = len(prepared)
+    nl = np.array([m.nlayer for m in prepared], dtype=np.int64)
+    nlmax = int(nl.max())
+    H = np.zeros((nmod, max(nlmax - 1, 1)))
+    VP = np.zeros((nmod, nlmax))
+    VS = np.zeros((nmod, nlmax))
+    RHO = np.zeros((nmod, nlmax))
+    CC = np.empty(nmod)
+    BETMX = np.empty(nmod)
+    BETMN = np.empty(nmod)
+    for i, m in enumerate(prepared):
+        n = m.nlayer
+        H[i, :n - 1] = m.h
+        VP[i, :n] = m.vp
+        VS[i, :n] = m.vs
+        RHO[i, :n] = m.rho
+        BETMN[i], BETMX[i], CC[i] = _cps_start_values(m)
+
+    old_threads = numba.get_num_threads()
+    if n_threads is not None:
+        numba.set_num_threads(max(1, min(int(n_threads), numba.config.NUMBA_NUM_THREADS)))
+    # models differ in cost (number of layers, modes found): hand them out
+    # one by one instead of in fixed blocks, so no core waits for another
+    old_chunk = numba.set_parallel_chunksize(1)
+    try:
+        ph, gr, last, failed = dispersion_batch_kernel(
+            periods, nmodes, ifunc, H, VP, VS, RHO, nl, CC, BETMX,
+            dc, onea, bool(return_group), float(hfrac))
+    finally:
+        numba.set_parallel_chunksize(old_chunk)
+        numba.set_num_threads(old_threads)
+
+    state = [{
+        "ifunc": ifunc, "iflsph": int(iflsph), "nmodes": nmodes,
+        "nper": periods.size, "ddc": dc, "sone": onea, "hfrac": hfrac,
+        "betmn": float(BETMN[i]), "betmx": float(BETMX[i]), "backend": "numba",
+        "last_success_index": [int(v) for v in last[i]],
+        "failed_from_index": [None if v < 0 else int(v) for v in failed[i]],
+    } for i in range(nmod)]
+    return {"periods": periods, "phase": ph,
+            "group": gr if return_group else None, "state": state}
 
 
 # ---------------------------
