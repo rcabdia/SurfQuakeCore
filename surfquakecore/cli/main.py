@@ -215,6 +215,18 @@ def _create_actions():
             description="Automatic Frequency-Time Analysis of group and "
                         "phase velocity dispersion from EGFs or Earthquakes"),
 
+        "hspec96": _CliActions(
+            name="hspec96", run=_hspec96,
+            description="Green's functions by frequency-wavenumber integration (CPS hprep96 + hspec96)"),
+
+        "hpulse96": _CliActions(
+            name="hpulse96", run=_hpulse96,
+            description="Convolve Green's functions with a source time function (CPS hpulse96)"),
+
+        "synthetics": _CliActions(
+            name="synthetics", run=_synthetics,
+            description="Synthetic seismograms from Green's functions: DC, MT, explosion, force (fmech96)"),
+
         "make_config": _CliActions(name="make_config", run=_make_config,
                                    description="Generate Sample Config files"),
 
@@ -293,6 +305,9 @@ def _command_groups():
         ],
         "Section 7: Receiver Functions": [
             "rf_cut", "rf_compute", "rf_plot", "rf_hk", "rf_ccp", "rf_map",
+        ],
+        "Section 8: Synthetic Seismograms (optional: pip install surfquake[synth])": [
+            "hspec96", "hpulse96", "synthetics",
         ],
     }
 
@@ -5134,6 +5149,42 @@ def _rf_map():
     if cfg is None:
         return
     plot_event_map(cfg)
+
+# ------------------------------------------------------------------
+# Section 8: synthetic seismograms (optional package fk-synthetics)
+#   surfquake hspec96    -> hspec96.grn (Green's functions, frequency domain)
+#   surfquake hpulse96   -> Green's functions in time (H5 files)
+#   surfquake synthetics -> seismograms for a DC / MT / explosion / force
+# The options live in fk_synthetics.cli.main; these wrappers only check
+# that the optional package is installed and set the program name.
+# ------------------------------------------------------------------
+
+def _fk_command(func_name: str, command: str, needs_kernel: bool = False):
+    from surfquakecore.utils.optional_synth import require_synth
+    try:
+        require_synth(kernel=needs_kernel)
+    except ImportError as e:
+        print(f"[ERROR] {e}")
+        sys.exit(1)
+    import importlib
+    fk_cli = importlib.import_module("fk_synthetics.cli.main")
+    getattr(fk_cli, func_name)(prog=f"{__entry_point_name} {command}")
+
+
+def _hspec96():
+    """surfquake hspec96: prepare (hprep96) and run the hspec96 Fortran kernel."""
+    _fk_command("_hspec96py", "hspec96", needs_kernel=True)
+
+
+def _hpulse96():
+    """surfquake hpulse96: Green's functions from hspec96.grn to the time domain."""
+    _fk_command("_hpulse96py", "hpulse96")
+
+
+def _synthetics():
+    """surfquake synthetics: combine Green's functions into seismograms."""
+    _fk_command("_synthetics", "synthetics")
+
 
 if __name__ == "__main__":
     freeze_support()

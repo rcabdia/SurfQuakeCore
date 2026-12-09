@@ -1,0 +1,6 @@
+[build-system]
+# numpy provides f2py; meson + ninja are the f2py back-end for numpy >= 1.26
+# (numpy.distutils no longer exists on Python >= 3.12 / NumPy >= 2).
+# Project metadata lives in setup.py.
+requires = ["setuptools>=61.0", "wheel", "numpy>=1.26", "meson>=1.1", "ninja"]
+build-backend = "setuptools.build_meta"

@@ -1,0 +1,4 @@
+# runtime requirements of fk-synthetics (compatible with surfquake's pins)
+numpy>=1.23
+obspy>=1.4.0
+obspyh5<=0.6.0

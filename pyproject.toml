@@ -18,6 +18,11 @@ classifiers = [
     "Operating System :: OS Independent",
 ]
 
+[project.optional-dependencies]
+# Optional frequency-wavenumber synthetics (CPS hprep96/hspec96/hpulse96/fmech96).
+# Needs a Fortran compiler to build the hspec96 kernel. Source: ./fk-synthetics
+synth = ["fk-synthetics>=0.1.2"]
+
 [project.urls]
 "Homepage" = "https://projectisp.github.io/surfquaketutorial.github.io/"
 
@@ -26,7 +31,7 @@ readme = {file = ["README.md"], content-type = "text/markdown"}
 dependencies = {file = ["requirements.txt"]}
 
 [tool.setuptools.packages.find]
-exclude = ["docs*", "tests*", "examples*"]
+exclude = ["docs*", "tests*", "examples*", "fk-synthetics*", "fk_synthetics*"]
 where = ["."]
 
 [tool.setuptools.package-data]

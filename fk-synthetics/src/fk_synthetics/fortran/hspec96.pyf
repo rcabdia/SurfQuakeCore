@@ -1,0 +1,6 @@
+python module _hspec96
+    interface
+        subroutine hspec96_main()
+        end subroutine hspec96_main
+    end interface
+end python module _hspec96
